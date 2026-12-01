@@ -42,6 +42,7 @@ kappa-file-manager/
 │   ├── TabBar.qml               // Gerenciador de abas (visível apenas quando tabs > 1)
 │   ├── Toolbar.qml              // Breadcrumbs navegáveis e seletor Lista / Grade
 │   ├── SearchFilterBar.qml      // Chips de categoria com contagem ao vivo e escopo de busca
+│   ├── PaneSearchBar.qml        // Split View: busca e ordenação de cada painel
 │   ├── FileList.qml             // Lista e grade de arquivos com kanji 河 e cruzes técnicas
 │   ├── DetailsPanel.qml         // Painel de detalhes deslizante (Frame 155, 340px)
 │   ├── KdeDeviceView.qml        // Visualização dedicada de dispositivo pareado KDE Connect (kanji 繋)
@@ -96,6 +97,7 @@ kappa-file-manager/
 
 5. **Layout e Espaçamento da Sidebar (Nó 8 e Frame 425):**
    - Rail de 268px de largura com padding `[24, 16, 24, 16]` e `gap: 4px` entre itens.
+   - As seções ficam num `Flickable` vertical (rola quando a janela é baixa, com indicador de 3px); a marginalia fica fixa no rodapé.
    - Itens de lugares e dispositivos com dimensões fixas de `236x36px` e padding horizontal de `12px`.
    - Espaçador vertical fixo de exatamente `16px` entre a seção `PLACES_` e `DEVICES_`.
    - Dispositivos conectados KDE Connect exibem ícone de telefone `󰄡`, nome do dispositivo e plaqueta retangular `KDE` (`35x16px`).
@@ -118,6 +120,8 @@ kappa-file-manager/
      - Ao ativar o split, a barra de ferramentas global se oculta, e cada painel (`Pane A` e `Pane B`) exibe sua própria barra de navegação/endereços (`Toolbar.qml`, Nós 2499 e 2577, 52px) com breadcrumbs dedicados, botão subir pasta, seletor de modo `Lista` | `Grade` e botão fechar split `✕`.
      - **Linhas ativas (`Linha ativa A` e `B`, Nós 2651 e 2652):** Hairline de 2px em ciano (`#80d4d9`) na base da toolbar de cada painel: 100% opacidade no painel em foco e 35% no inativo.
      - **Divisor e Alça de Redimensionamento (`Alca divisor`, Nós 2646 e 2647):** Divisor com alça retangular de 9x40px, cantos com `systemRadius`, borda ciano e 3 pontos técnicos de 3x3px; permite arrastar horizontalmente para alterar dinamicamente a proporção dos painéis (`splitRatio`).
+     - **Estado por painel:** cada painel tem visualização (Lista/Grade), ordenação, agrupamento e busca próprios. As propriedades sem prefixo em `App.qml` valem para o painel esquerdo e a visão única; o direito usa `rightViewMode`, `rightSortField`, `rightSearchQuery` etc. Passe sempre o painel (`"left"` | `"right"`) para `filterAndDisplayEntries`, `searchFiles`, `setViewMode` e `sortByHeader`. No split, a busca da `Titlebar` se oculta e cada painel mostra a `PaneSearchBar.qml` (busca + botão de ordenar) e a própria `SearchFilterBar`. `Ctrl+F` e a digitação direta vão para o painel em foco. Abra e feche o split só por `app.toggleSplit()`.
+     - Componentes filhos (`Toolbar`, `SearchFilterBar`) não atribuem as propriedades que recebem do `App` (isso quebra o binding): eles só emitem sinais.
 
 9. **Arredondamento de Bordas Dinâmico do Ryoku (`app.systemRadius`):**
    - Todos os componentes visíveis da aplicação (janela, botões da toolbar, seletor de modo, abas, chips de categoria e escopo, cards da grade, miniaturas, linhas da lista, painel de detalhes, cards e botões do KDE Connect e menu de contexto) DEVEM respeitar o raio configurado no Ryoku (`app.systemRadius`).

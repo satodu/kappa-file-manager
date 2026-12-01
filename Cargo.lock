@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "kappa-file-manager"
-version = "0.1.12"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "dirs",

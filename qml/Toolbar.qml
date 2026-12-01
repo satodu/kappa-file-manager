@@ -38,6 +38,7 @@ Rectangle {
     signal sortMenuRequested(real posX, real posY)
     signal toggleGroupRequested()
     signal closeSplitRequested()
+    signal viewModeRequested(string mode)
 
     // Níveis do caminho atual (cada um clicável); os que não cabem na largura viram o menu "…"
     readonly property var crumbs: {
@@ -666,7 +667,7 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.viewMode = "list"
+                        onClicked: root.viewModeRequested("list")
                     }
                 }
 
@@ -688,7 +689,7 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.viewMode = "grid"
+                        onClicked: root.viewModeRequested("grid")
                     }
                 }
             }

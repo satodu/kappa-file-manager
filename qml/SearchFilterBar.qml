@@ -18,10 +18,20 @@ Rectangle {
     signal categoryChanged(string category)
     signal scopeChanged(string scope)
 
-    RowLayout {
+    Flickable {
+        id: chipsFlick
         anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
+        clip: true
+        contentWidth: Math.max(width, filterRow.implicitWidth + 32)
+        contentHeight: height
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+
+    RowLayout {
+        id: filterRow
+        x: 16
+        width: chipsFlick.contentWidth - 32
+        height: chipsFlick.height
         spacing: 8
 
         // Chips de Filtro
@@ -74,7 +84,6 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.activeCategory = modelData.id;
                         root.categoryChanged(modelData.id);
                     }
                 }
@@ -117,7 +126,6 @@ Rectangle {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.searchScope = "folder";
                         root.scopeChanged("folder");
                     }
                 }
@@ -145,7 +153,6 @@ Rectangle {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.searchScope = "all";
                         root.scopeChanged("all");
                     }
                 }
@@ -161,5 +168,6 @@ Rectangle {
             font.pixelSize: 11
             color: KappaTheme.inkFaint
         }
+    }
     }
 }

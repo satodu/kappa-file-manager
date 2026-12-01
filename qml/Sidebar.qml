@@ -88,12 +88,27 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
+    // Seções roláveis: em janela baixa a lista rola e a marginalia fica fixa no rodapé
+    Flickable {
+        id: scroller
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: marginalia.top
         anchors.topMargin: 24
-        anchors.bottomMargin: 24
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
+        anchors.bottomMargin: 8
+        clip: true
+        contentWidth: width
+        contentHeight: sections.implicitHeight
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+    ColumnLayout {
+        id: sections
+        x: 16
+        width: scroller.width - 32
+        height: implicitHeight
         spacing: 4
 
         // 1. Cabeçalho da Seção Lugares (Nó 121: 236x20)
@@ -823,52 +838,66 @@ Rectangle {
             model: root.sshList
             delegate: remoteDelegate
         }
+    }
+    }
 
-        // 6. Espaçador flexível inferior (Nó 131)
-        Item {
-            Layout.fillHeight: true
-        }
+    // Indicador de rolagem: só quando as seções não cabem
+    Rectangle {
+        visible: scroller.interactive
+        anchors.right: parent.right
+        anchors.rightMargin: 4
+        y: scroller.y + scroller.visibleArea.yPosition * scroller.height
+        width: 3
+        height: scroller.visibleArea.heightRatio * scroller.height
+        radius: Math.min(width / 2, root.effectiveRadius)
+        color: KappaTheme.lineStrong
+    }
 
-        // 7. Marginalia oficial do design: PixelWave + 00 // KAPPA + ////// (Nó 132: 236x20)
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 20
-            color: "transparent"
+    // 7. Marginalia oficial do design: PixelWave + 00 // KAPPA + ////// (Nó 132: 236x20)
+    Rectangle {
+        id: marginalia
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        anchors.bottomMargin: 24
+        height: 20
+        color: "transparent"
 
-            RowLayout {
-                anchors.fill: parent
-                spacing: 8
+        RowLayout {
+            anchors.fill: parent
+            spacing: 8
 
-                PixelGlyphs.PixelWave {
-                    glyphColor: KappaTheme.sun
-                }
+            PixelGlyphs.PixelWave {
+                glyphColor: KappaTheme.sun
+            }
 
-                Rectangle {
-                    implicitWidth: marginaliaText.implicitWidth + 10
-                    implicitHeight: 18
-                    radius: root.effectiveRadius
-                    color: "transparent"
-                    border.width: 1
-                    border.color: KappaTheme.line
-
-                    Text {
-                        textFormat: Text.PlainText
-                        id: marginaliaText
-                        anchors.centerIn: parent
-                        text: "00 // KAPPA"
-                        font.family: Tokens.mono
-                        font.pixelSize: 9
-                        color: KappaTheme.inkFaint
-                    }
-                }
+            Rectangle {
+                implicitWidth: marginaliaText.implicitWidth + 10
+                implicitHeight: 18
+                radius: root.effectiveRadius
+                color: "transparent"
+                border.width: 1
+                border.color: KappaTheme.line
 
                 Text {
                     textFormat: Text.PlainText
-                    text: "//////"
+                    id: marginaliaText
+                    anchors.centerIn: parent
+                    text: "00 // KAPPA"
                     font.family: Tokens.mono
-                    font.pixelSize: 10
+                    font.pixelSize: 9
                     color: KappaTheme.inkFaint
                 }
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                text: "//////"
+                font.family: Tokens.mono
+                font.pixelSize: 10
+                color: KappaTheme.inkFaint
             }
         }
     }

@@ -110,7 +110,10 @@ Rectangle {
     }
 
     // Atalhos de edição ficam desligados enquanto um campo de texto ou modal tem o foco
-    readonly property bool shortcutsEnabled: !(titlebar && titlebar.isSearchFocused) && !app.showRenameModal && !app.showConnectModal && !app.showOpenWithModal && !app.showDropModal && !app.showDeleteModal && !app.showAppearance && !app.showConfirmModal && !app.anyPathEditing
+    readonly property bool anySearchFocused: (!!titlebar && titlebar.isSearchFocused)
+        || (!!paneASearch && paneASearch.isSearchFocused)
+        || (!!paneBSearch && paneBSearch.isSearchFocused)
+    readonly property bool shortcutsEnabled: !app.anySearchFocused && !app.showRenameModal && !app.showConnectModal && !app.showOpenWithModal && !app.showDropModal && !app.showDeleteModal && !app.showAppearance && !app.showConfirmModal && !app.anyPathEditing
 
     // Exibição de Arquivos Ocultos (Ctrl+H)
     property bool showHidden: false
@@ -126,6 +129,17 @@ Rectangle {
     property string sortField: "name" // "name" | "type" | "modified" | "size"
     property string sortDirection: "asc" // "asc" | "desc"
     property bool groupByType: false
+
+    // Split View: o painel direito tem visualização, ordenação e busca próprias.
+    // As propriedades sem prefixo valem para o painel esquerdo (e para a visão única).
+    property string rightViewMode: "list"
+    property string rightSortField: "name"
+    property string rightSortDirection: "asc"
+    property bool rightGroupByType: false
+    property string sortMenuPane: "left"
+
+    readonly property string focusedPane: (app.isSplit && app.activePane === "right") ? "right" : "left"
+    readonly property string focusedViewMode: app.focusedPane === "right" ? app.rightViewMode : app.viewMode
 
     readonly property bool isPt: I18n.lang.startsWith("pt")
 
@@ -292,6 +306,12 @@ Rectangle {
     property string activeCategoryFilter: "all"
     property string searchScope: "folder"
     property var categoryCounts: ({ all: 0, audio: 0, image: 0, doc: 0, folder: 0, code: 0 })
+    property var rightRawEntries: []
+    property bool rightIsSearching: false
+    property string rightSearchQuery: ""
+    property string rightCategoryFilter: "all"
+    property string rightSearchScope: "folder"
+    property var rightCategoryCounts: ({ all: 0, audio: 0, image: 0, doc: 0, folder: 0, code: 0 })
 
     // Nome da pasta atual formatado para título
     readonly property string currentFolderName: {
@@ -315,11 +335,12 @@ Rectangle {
 
     // Placa brutalista dinâmica do cabeçalho
     readonly property string activePlateName: {
-        if (app.groupByType) return app.isPt ? "07 // TIPOS" : "07 // TYPES";
+        var right = app.focusedPane === "right";
+        if (right ? app.rightGroupByType : app.groupByType) return app.isPt ? "07 // TIPOS" : "07 // TYPES";
         if (app.showDetails) return app.isPt ? "02 // DETALHES" : "02 // DETAILS";
         if (app.viewMode === "kde") return "04 // KDE CONNECT";
-        if (app.isSearching) return app.isPt ? "08 // BUSCA" : "08 // SEARCH";
-        if (app.viewMode === "grid") return app.isPt ? "05 // GRADE" : "05 // GRID";
+        if (right ? app.rightIsSearching : app.isSearching) return app.isPt ? "08 // BUSCA" : "08 // SEARCH";
+        if (app.focusedViewMode === "grid") return app.isPt ? "05 // GRADE" : "05 // GRID";
         return app.isPt ? "01 // ARQUIVOS" : "01 // FILES";
     }
 
@@ -339,7 +360,7 @@ Rectangle {
                         app.saveLastPath(data.path);
                         app.folderEntries = data.entries || [];
                         app.rawEntries = (data.entries || []).slice();
-                        app.filterAndDisplayEntries();
+                        app.filterAndDisplayEntries("left");
                         app.selectedItem = null;
                         app.selectedPaths = [];
                         app.errorMessage = data.truncated
@@ -384,7 +405,8 @@ Rectangle {
                     if (data.ok) {
                         app.rightPath = data.path;
                         app.folderRightEntries = data.entries || [];
-                        app.rightEntries = (data.entries || []).slice();
+                        app.rightRawEntries = (data.entries || []).slice();
+                        app.filterAndDisplayEntries("right");
                         app.rightSelectedItem = null;
                         app.rightSelectedPaths = [];
                         app.forceActiveFocus();
@@ -441,25 +463,33 @@ Rectangle {
         }
     }
 
-    // Processo para busca inline
+    // Processos de busca inline (um por painel)
     Process {
         id: searchProc
         stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    var data = JSON.parse(this.text);
-                    if (data.ok) {
-                        var searchEntries = [];
-                        for (var i = 0; i < data.results.length; i++) {
-                            searchEntries.push(data.results[i].entry);
-                        }
-                        app.rawEntries = searchEntries;
-                        app.filterAndDisplayEntries();
-                    }
-                } catch (e) {
-                    console.error("Falha ao parsear busca:", e);
-                }
-            }
+            onStreamFinished: app.applySearchResults("left", this.text)
+        }
+    }
+    Process {
+        id: rightSearchProc
+        stdout: StdioCollector {
+            onStreamFinished: app.applySearchResults("right", this.text)
+        }
+    }
+
+    function applySearchResults(pane, text) {
+        var right = pane === "right";
+        // Resultado atrasado de uma busca já limpa é descartado
+        if ((right ? app.rightSearchQuery : app.activeSearchQuery) === "") return;
+        try {
+            var data = JSON.parse(text);
+            if (!data.ok) return;
+            var found = [];
+            for (var i = 0; i < data.results.length; i++) found.push(data.results[i].entry);
+            if (right) app.rightRawEntries = found; else app.rawEntries = found;
+            app.filterAndDisplayEntries(pane);
+        } catch (e) {
+            console.error("Falha ao parsear busca:", e);
         }
     }
 
@@ -1070,11 +1100,7 @@ Rectangle {
 
     function loadFolder(path) {
         if (app.viewMode === "kde") app.viewMode = "list";
-        app.isSearching = false;
-        app.activeSearchQuery = "";
-        if (titlebar) {
-            titlebar.clearSearch();
-        }
+        app.resetSearch("left");
         if (listProc.running) {
             listProc.running = false;
         }
@@ -1087,6 +1113,7 @@ Rectangle {
     }
 
     function loadRightFolder(path) {
+        app.resetSearch("right");
         if (rightListProc.running) {
             rightListProc.running = false;
         }
@@ -1138,29 +1165,119 @@ Rectangle {
         app.forceActiveFocus();
     }
 
-    function searchFiles(query) {
+    // Campo de busca de um painel: no split cada um tem o seu; na visão única é o da Titlebar
+    function searchFieldFor(pane) {
+        if (pane === "right") return paneBSearch;
+        return app.isSplit ? paneASearch : titlebar;
+    }
+
+    function blurPaneSearch() {
+        if (!app.anySearchFocused) return;
+        paneASearch.blur();
+        paneBSearch.blur();
+        app.forceActiveFocus();
+    }
+
+    // Limpar o campo dispara searchCleared, que zera o estado e refiltra
+    function resetSearch(pane) {
+        var field = app.searchFieldFor(pane);
+        if (field) field.clearSearch();
+    }
+
+    function searchFiles(pane, query) {
+        var right = pane === "right";
         var q = (query || "").trim();
-        if (q === "") {
-            app.isSearching = false;
-            app.activeSearchQuery = "";
-            if (app.searchScope === "all") {
-                loadFolder(app.currentPath);
-            } else {
-                filterAndDisplayEntries();
-            }
-            return;
-        }
+        var proc = right ? rightSearchProc : searchProc;
+        proc.running = false;
 
-        if (app.viewMode === "kde") app.viewMode = "list";
-        app.isSearching = true;
-        app.activeSearchQuery = q;
-
-        if (app.searchScope === "all") {
-            searchProc.command = [app.backendBin, "--search-json", app.currentPath, q];
-            searchProc.running = true;
+        if (right) {
+            app.rightSearchQuery = q;
+            app.rightIsSearching = q !== "";
+            if (q === "") app.rightCategoryFilter = "all";
         } else {
-            filterAndDisplayEntries();
+            if (q !== "" && app.viewMode === "kde") app.viewMode = "list";
+            app.activeSearchQuery = q;
+            app.isSearching = q !== "";
+            if (q === "") app.activeCategoryFilter = "all";
         }
+
+        if (q !== "" && (right ? app.rightSearchScope : app.searchScope) === "all") {
+            if (right) app.rightRawEntries = []; else app.rawEntries = [];
+            proc.command = [app.backendBin, "--search-json", right ? app.rightPath : app.currentPath, q];
+            proc.running = true;
+        }
+        app.filterAndDisplayEntries(pane);
+    }
+
+    function setSearchScope(pane, scope) {
+        if (pane === "right") {
+            app.rightSearchScope = scope;
+            app.searchFiles(pane, app.rightSearchQuery);
+        } else {
+            app.searchScope = scope;
+            app.searchFiles(pane, app.activeSearchQuery);
+        }
+    }
+
+    function setCategoryFilter(pane, category) {
+        if (pane === "right") app.rightCategoryFilter = category;
+        else app.activeCategoryFilter = category;
+        app.filterAndDisplayEntries(pane);
+    }
+
+    function setViewMode(pane, mode) {
+        if (pane === "right") app.rightViewMode = mode;
+        else if (app.viewMode !== "kde") app.viewMode = mode;
+    }
+
+    function setSortField(pane, field) {
+        if (pane === "right") app.rightSortField = field; else app.sortField = field;
+        app.filterAndDisplayEntries(pane);
+    }
+
+    function setSortDirection(pane, direction) {
+        if (pane === "right") app.rightSortDirection = direction; else app.sortDirection = direction;
+        app.filterAndDisplayEntries(pane);
+    }
+
+    // Clique no cabeçalho de coluna: mesma coluna inverte, outra começa crescente
+    function sortByHeader(pane, field) {
+        var right = pane === "right";
+        if ((right ? app.rightSortField : app.sortField) === field) {
+            app.setSortDirection(pane, (right ? app.rightSortDirection : app.sortDirection) === "asc" ? "desc" : "asc");
+        } else {
+            if (right) app.rightSortDirection = "asc"; else app.sortDirection = "asc";
+            app.setSortField(pane, field);
+        }
+    }
+
+    function toggleGroup(pane) {
+        if (pane === "right") app.rightGroupByType = !app.rightGroupByType;
+        else app.groupByType = !app.groupByType;
+        app.filterAndDisplayEntries(pane);
+    }
+
+    function openSortMenu(pane, x, y) {
+        app.sortMenuPane = pane;
+        sortMenu.show(x, y);
+    }
+
+    function toggleSplit() {
+        // As buscas não passam de um modo para o outro
+        app.resetSearch("left");
+        app.resetSearch("right");
+        app.isSplit = !app.isSplit;
+        if (!app.isSplit) {
+            app.activePane = "left";
+        } else if (app.folderRightEntries.length === 0) {
+            // Painel direito novo começa com a visualização do esquerdo
+            app.rightViewMode = app.viewMode === "grid" ? "grid" : "list";
+            app.rightSortField = app.sortField;
+            app.rightSortDirection = app.sortDirection;
+            app.rightGroupByType = app.groupByType;
+            app.loadRightFolder(app.currentPath);
+        }
+        app.forceActiveFocus();
     }
 
     // Mesmas regras do backend (NameMatcher em search.rs): `re:<padrão>` = regex,
@@ -1193,13 +1310,22 @@ Rectangle {
         return function(name) { return (name || "").toLowerCase().indexOf(lower) !== -1; };
     }
 
-    function filterAndDisplayEntries() {
+    function filterAndDisplayEntries(pane) {
+        var right = pane === "right";
+        var searchText = right ? app.rightSearchQuery : app.activeSearchQuery;
+        var category = right ? app.rightCategoryFilter : app.activeCategoryFilter;
+        var recursive = (right ? app.rightSearchScope : app.searchScope) === "all";
+        var grouped = right ? app.rightGroupByType : app.groupByType;
+        var field = right ? app.rightSortField : app.sortField;
+        var direction = right ? app.rightSortDirection : app.sortDirection;
         var counts = { all: 0, audio: 0, image: 0, doc: 0, folder: 0, code: 0 };
         var filtered = [];
-        var query = (app.activeSearchQuery || "").trim().toLowerCase();
-        var nameMatches = app.makeNameMatcher(app.activeSearchQuery);
+        var query = (searchText || "").trim().toLowerCase();
+        var nameMatches = app.makeNameMatcher(searchText);
 
-        var sourceList = (app.searchScope === "folder" && app.folderEntries.length > 0) ? app.folderEntries : app.rawEntries;
+        var sourceList = (recursive && query !== "")
+            ? (right ? app.rightRawEntries : app.rawEntries)
+            : (right ? app.folderRightEntries : app.folderEntries);
 
         for (var i = 0; i < sourceList.length; i++) {
             var item = Object.assign({}, sourceList[i]);
@@ -1245,11 +1371,11 @@ Rectangle {
             }
 
             var matchCat = true;
-            if (app.activeCategoryFilter === "audio") matchCat = item.kind === "audio";
-            else if (app.activeCategoryFilter === "image") matchCat = item.kind === "image";
-            else if (app.activeCategoryFilter === "doc") matchCat = item.kind === "document";
-            else if (app.activeCategoryFilter === "folder") matchCat = item.is_dir;
-            else if (app.activeCategoryFilter === "code") matchCat = item.kind === "code";
+            if (category === "audio") matchCat = item.kind === "audio";
+            else if (category === "image") matchCat = item.kind === "image";
+            else if (category === "doc") matchCat = item.kind === "document";
+            else if (category === "folder") matchCat = item.is_dir;
+            else if (category === "code") matchCat = item.kind === "code";
 
             if (matchCat) {
                 filtered.push(item);
@@ -1258,7 +1384,7 @@ Rectangle {
 
         // Ordenação Dinâmica (Nome, Tipo, Modificado, Tamanho / Asc, Desc)
         filtered.sort(function(a, b) {
-            if (app.groupByType) {
+            if (grouped) {
                 if (a.kind_priority !== b.kind_priority) {
                     return a.kind_priority - b.kind_priority;
                 }
@@ -1270,60 +1396,39 @@ Rectangle {
             }
 
             var cmp = 0;
-            if (app.sortField === "type") {
+            if (field === "type") {
                 var ka = a.kind || "";
                 var kb = b.kind || "";
                 cmp = ka.localeCompare(kb);
                 if (cmp === 0) cmp = a.name.localeCompare(b.name);
-            } else if (app.sortField === "modified") {
+            } else if (field === "modified") {
                 cmp = (a.modified_timestamp || 0) - (b.modified_timestamp || 0);
-            } else if (app.sortField === "size") {
+            } else if (field === "size") {
                 cmp = (a.size_bytes || 0) - (b.size_bytes || 0);
             } else {
                 cmp = a.name.localeCompare(b.name);
             }
 
-            return app.sortDirection === "desc" ? -cmp : cmp;
+            return direction === "desc" ? -cmp : cmp;
         });
 
-        app.categoryCounts = counts;
-        app.currentEntries = filtered;
+        if (right) {
+            app.rightCategoryCounts = counts;
+            app.rightEntries = filtered;
+        } else {
+            app.categoryCounts = counts;
+            app.currentEntries = filtered;
+        }
 
         // Auto-seleciona primeiro item filtrado quando houver busca ativa
         if (query.length > 0 && filtered.length > 0) {
-            var found = false;
-            if (app.selectedItem) {
-                for (var j = 0; j < filtered.length; j++) {
-                    if (filtered[j].path === app.selectedItem.path) {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found) {
-                app.selectedItem = filtered[0];
-                app.selectedPaths = [filtered[0].path];
+            var current = right ? app.rightSelectedItem : app.selectedItem;
+            if (!current || app.indexOfPath(filtered, current.path) < 0) {
+                app.setSelection(pane, [filtered[0].path], filtered[0]);
                 app.selectionAnchor = filtered[0].path;
             }
         } else if (filtered.length === 0) {
-            app.selectedItem = null;
-            app.selectedPaths = [];
-        }
-
-        // Se estiver em split view com o painel direito ativo, filtra o painel direito também
-        if (app.isSplit && app.activePane === "right") {
-            var rightSource = app.folderRightEntries.length > 0 ? app.folderRightEntries : app.rightEntries;
-            var filteredRight = [];
-            for (var r = 0; r < rightSource.length; r++) {
-                var rItem = Object.assign({}, rightSource[r]);
-                if (query.length === 0 || (rItem.name || "").toLowerCase().indexOf(query) !== -1) {
-                    filteredRight.push(rItem);
-                }
-            }
-            app.rightEntries = filteredRight;
-            if (query.length > 0 && filteredRight.length > 0) {
-                app.rightSelectedItem = filteredRight[0];
-            }
+            app.setSelection(pane, [], null);
         }
     }
 
@@ -1413,9 +1518,9 @@ Rectangle {
         }
 
         // Se a busca estiver com foco, não intercepta atalhos de texto
-        if (titlebar && titlebar.isSearchFocused) {
+        if (app.anySearchFocused) {
             if (event.key === Qt.Key_Escape) {
-                titlebar.clearSearch();
+                app.resetSearch(app.focusedPane);
                 app.forceActiveFocus();
                 event.accepted = true;
             }
@@ -1466,7 +1571,7 @@ Rectangle {
             }
             // Ctrl+F: Focar busca
             if (event.key === Qt.Key_F) {
-                if (titlebar) titlebar.focusSearch();
+                app.searchFieldFor(app.focusedPane).focusSearch();
                 event.accepted = true;
                 return;
             }
@@ -1544,10 +1649,7 @@ Rectangle {
 
         // F3: Split View
         if (event.key === Qt.Key_F3) {
-            app.isSplit = !app.isSplit;
-            if (app.isSplit && app.rightEntries.length === 0) {
-                app.loadRightFolder(app.currentPath);
-            }
+            app.toggleSplit();
             event.accepted = true;
             return;
         }
@@ -1568,13 +1670,15 @@ Rectangle {
             }
         }
 
+        var searchField = app.searchFieldFor(app.focusedPane);
+
         // Backspace: Subir nível de pasta se não estiver buscando
         if (event.key === Qt.Key_Backspace) {
-            if (titlebar && titlebar.searchQuery && titlebar.searchQuery.length > 0) {
-                var newText = titlebar.searchQuery.slice(0, -1);
-                titlebar.searchQuery = newText;
+            if (searchField.searchQuery.length > 0) {
+                var newText = searchField.searchQuery.slice(0, -1);
+                searchField.searchQuery = newText;
                 if (newText.length === 0) {
-                    titlebar.clearSearch();
+                    searchField.clearSearch();
                 }
                 event.accepted = true;
                 return;
@@ -1592,8 +1696,8 @@ Rectangle {
                 event.accepted = true;
                 return;
             }
-            if (app.isSearching || (titlebar && titlebar.searchQuery && titlebar.searchQuery.length > 0)) {
-                if (titlebar) titlebar.clearSearch();
+            if (searchField.searchQuery.length > 0) {
+                app.resetSearch(app.focusedPane);
                 event.accepted = true;
                 return;
             }
@@ -1610,7 +1714,7 @@ Rectangle {
         }
 
         // Navegação por setas (Cima / Baixo)
-        var inGrid = app.viewMode === "grid";
+        var inGrid = app.focusedViewMode === "grid";
         if (event.key === Qt.Key_Down) {
             app.selectNextItem(inGrid ? app.gridColumns() : 1, isShift);
             event.accepted = true;
@@ -1633,7 +1737,7 @@ Rectangle {
         }
 
         // Tecla Espaço (Space): se busca estiver vazia, alterna o Painel de Detalhes (QuickLook preview)
-        if (event.key === Qt.Key_Space && (!titlebar || !titlebar.searchQuery || titlebar.searchQuery.length === 0)) {
+        if (event.key === Qt.Key_Space && searchField.searchQuery.length === 0) {
             app.showDetails = !app.showDetails;
             event.accepted = true;
             return;
@@ -1643,9 +1747,7 @@ Rectangle {
         if (!isCtrl && !isAlt && event.text && event.text.length > 0) {
             var chCode = event.text.charCodeAt(0);
             if (chCode >= 32) {
-                if (titlebar) {
-                    titlebar.appendSearchChar(event.text);
-                }
+                searchField.appendSearchChar(event.text);
                 event.accepted = true;
                 return;
             }
@@ -1927,12 +2029,7 @@ Rectangle {
     Shortcut {
         context: Qt.WindowShortcut
         sequence: "F3"
-        onActivated: {
-            app.isSplit = !app.isSplit;
-            if (app.isSplit && app.rightEntries.length === 0) {
-                app.loadRightFolder(app.currentPath);
-            }
-        }
+        onActivated: app.toggleSplit()
     }
 
     Shortcut {
@@ -1981,7 +2078,7 @@ Rectangle {
     Shortcut {
         context: Qt.WindowShortcut
         sequence: "Ctrl+F"
-        onActivated: titlebar.focusSearch()
+        onActivated: app.searchFieldFor(app.focusedPane).focusSearch()
     }
 
     Shortcut {
@@ -2064,11 +2161,12 @@ Rectangle {
             Layout.fillWidth: true
             currentFolder: (app.isSplit && app.activePane === "right") ? app.rightFolderName : app.currentFolderName
             activePlate: app.activePlateName
+            showSearch: !app.isSplit
             onSearchRequested: function(query) {
-                app.searchFiles(query);
+                app.searchFiles("left", query);
             }
             onSearchCleared: {
-                app.searchFiles("");
+                app.searchFiles("left", "");
             }
         }
 
@@ -2219,25 +2317,14 @@ Rectangle {
                     onNavigateRequested: function(p) {
                         app.loadFolder(p);
                     }
-                    onViewModeChanged: {
-                        if (app.viewMode !== "kde") {
-                            app.viewMode = toolbar.viewMode;
-                        }
+                    onViewModeRequested: function(mode) {
+                        app.setViewMode("left", mode);
                     }
                     onSortMenuRequested: function(x, y) {
-                        sortMenu.show(x, y);
+                        app.openSortMenu("left", x, y);
                     }
-                    onToggleGroupRequested: {
-                        app.groupByType = !app.groupByType;
-                        app.filterAndDisplayEntries();
-                    }
-                    onToggleSplitRequested: {
-                        app.isSplit = !app.isSplit;
-                        if (app.isSplit && app.rightEntries.length === 0) {
-                            app.rightPath = app.currentPath;
-                            app.loadRightFolder(app.rightPath);
-                        }
-                    }
+                    onToggleGroupRequested: app.toggleGroup("left")
+                    onToggleSplitRequested: app.toggleSplit()
                     onToggleDetailsRequested: {
                         app.showDetails = !app.showDetails;
                     }
@@ -2246,17 +2333,16 @@ Rectangle {
                 // Filtros de Busca com Chips (visível quando pesquisando)
                 SearchFilterBar {
                     Layout.fillWidth: true
-                    visible: app.isSearching
+                    Layout.preferredHeight: 40
+                    visible: !app.isSplit && app.isSearching
                     activeCategory: app.activeCategoryFilter
                     searchScope: app.searchScope
                     counts: app.categoryCounts
                     onCategoryChanged: function(cat) {
-                        app.activeCategoryFilter = cat;
-                        app.filterAndDisplayEntries();
+                        app.setCategoryFilter("left", cat);
                     }
                     onScopeChanged: function(sc) {
-                        app.searchScope = sc;
-                        app.searchFiles(app.activeSearchQuery);
+                        app.setSearchScope("left", sc);
                     }
                 }
 
@@ -2300,13 +2386,7 @@ Rectangle {
                     sortDirection: app.sortDirection
                     groupByType: app.groupByType
                     onSortHeaderClicked: function(field) {
-                        if (app.sortField === field) {
-                            app.sortDirection = app.sortDirection === "asc" ? "desc" : "asc";
-                        } else {
-                            app.sortField = field;
-                            app.sortDirection = "asc";
-                        }
-                        app.filterAndDisplayEntries();
+                        app.sortByHeader("left", field);
                     }
                     onItemClicked: function(item, modifiers) {
                         app.clickItem("left", item, modifiers);
@@ -2352,10 +2432,55 @@ Rectangle {
                                     app.activePane = "left";
                                     app.loadFolder(p);
                                 }
-                                onViewModeChanged: {
-                                    if (app.viewMode !== "kde") {
-                                        app.viewMode = viewMode;
-                                    }
+                                onViewModeRequested: function(mode) {
+                                    app.activePane = "left";
+                                    app.setViewMode("left", mode);
+                                }
+                            }
+
+                            // Busca e ordenação do Painel A
+                            PaneSearchBar {
+                                id: paneASearch
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 40
+                                folderName: app.currentFolderName
+                                sortField: app.sortField
+                                sortDirection: app.sortDirection
+                                onSearchRequested: function(query) {
+                                    app.searchFiles("left", query);
+                                }
+                                onSearchCleared: app.searchFiles("left", "")
+                                onSearchFocused: app.activePane = "left"
+                                onLeaveRequested: app.forceActiveFocus()
+                                onMoveRequested: function(delta) {
+                                    app.activePane = "left";
+                                    app.forceActiveFocus();
+                                    app.selectNextItem(delta);
+                                }
+                                onActivateRequested: {
+                                    var sel = app.selectedItem;
+                                    if (sel) app.openItem(sel);
+                                }
+                                onSortMenuRequested: function(x, y) {
+                                    app.activePane = "left";
+                                    app.openSortMenu("left", x, y);
+                                }
+                            }
+
+                            SearchFilterBar {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 40
+                                visible: app.isSearching
+                                activeCategory: app.activeCategoryFilter
+                                searchScope: app.searchScope
+                                counts: app.categoryCounts
+                                onCategoryChanged: function(cat) {
+                                    app.activePane = "left";
+                                    app.setCategoryFilter("left", cat);
+                                }
+                                onScopeChanged: function(sc) {
+                                    app.activePane = "left";
+                                    app.setSearchScope("left", sc);
                                 }
                             }
 
@@ -2375,13 +2500,7 @@ Rectangle {
                                 sortDirection: app.sortDirection
                                 groupByType: app.groupByType
                                 onSortHeaderClicked: function(field) {
-                                    if (app.sortField === field) {
-                                        app.sortDirection = app.sortDirection === "asc" ? "desc" : "asc";
-                                    } else {
-                                        app.sortField = field;
-                                        app.sortDirection = "asc";
-                                    }
-                                    app.filterAndDisplayEntries();
+                                    app.sortByHeader("left", field);
                                 }
                                 onItemClicked: function(item, modifiers) {
                                     app.clickItem("left", item, modifiers);
@@ -2405,6 +2524,7 @@ Rectangle {
                             anchors.fill: parent
                             propagateComposedEvents: true
                             onPressed: function(mouse) {
+                                app.blurPaneSearch();
                                 app.activePane = "left";
                                 mouse.accepted = false;
                             }
@@ -2489,17 +2609,62 @@ Rectangle {
                                 currentPath: app.rightPath
                                 showCloseSplit: true
                                 onCloseSplitRequested: {
-                                    app.isSplit = false;
+                                    app.toggleSplit();
                                 }
-                                viewMode: app.viewMode === "kde" ? "list" : app.viewMode
+                                viewMode: app.rightViewMode
                                 onNavigateRequested: function(p) {
                                     app.activePane = "right";
                                     app.loadRightFolder(p);
                                 }
-                                onViewModeChanged: {
-                                    if (app.viewMode !== "kde") {
-                                        app.viewMode = viewMode;
-                                    }
+                                onViewModeRequested: function(mode) {
+                                    app.activePane = "right";
+                                    app.setViewMode("right", mode);
+                                }
+                            }
+
+                            // Busca e ordenação do Painel B
+                            PaneSearchBar {
+                                id: paneBSearch
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 40
+                                folderName: app.rightFolderName
+                                sortField: app.rightSortField
+                                sortDirection: app.rightSortDirection
+                                onSearchRequested: function(query) {
+                                    app.searchFiles("right", query);
+                                }
+                                onSearchCleared: app.searchFiles("right", "")
+                                onSearchFocused: app.activePane = "right"
+                                onLeaveRequested: app.forceActiveFocus()
+                                onMoveRequested: function(delta) {
+                                    app.activePane = "right";
+                                    app.forceActiveFocus();
+                                    app.selectNextItem(delta);
+                                }
+                                onActivateRequested: {
+                                    var sel = app.rightSelectedItem;
+                                    if (sel) app.openItem(sel);
+                                }
+                                onSortMenuRequested: function(x, y) {
+                                    app.activePane = "right";
+                                    app.openSortMenu("right", x, y);
+                                }
+                            }
+
+                            SearchFilterBar {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 40
+                                visible: app.rightIsSearching
+                                activeCategory: app.rightCategoryFilter
+                                searchScope: app.rightSearchScope
+                                counts: app.rightCategoryCounts
+                                onCategoryChanged: function(cat) {
+                                    app.activePane = "right";
+                                    app.setCategoryFilter("right", cat);
+                                }
+                                onScopeChanged: function(sc) {
+                                    app.activePane = "right";
+                                    app.setSearchScope("right", sc);
                                 }
                             }
 
@@ -2513,18 +2678,12 @@ Rectangle {
                                 entries: app.rightEntries
                                 selectedItem: app.rightSelectedItem
                                 selectedPaths: app.rightSelectedPaths
-                                viewMode: app.viewMode
-                                sortField: app.sortField
-                                sortDirection: app.sortDirection
-                                groupByType: app.groupByType
+                                viewMode: app.rightViewMode
+                                sortField: app.rightSortField
+                                sortDirection: app.rightSortDirection
+                                groupByType: app.rightGroupByType
                                 onSortHeaderClicked: function(field) {
-                                    if (app.sortField === field) {
-                                        app.sortDirection = app.sortDirection === "asc" ? "desc" : "asc";
-                                    } else {
-                                        app.sortField = field;
-                                        app.sortDirection = "asc";
-                                    }
-                                    app.filterAndDisplayEntries();
+                                    app.sortByHeader("right", field);
                                 }
                                 onItemClicked: function(item, modifiers) {
                                     app.clickItem("right", item, modifiers);
@@ -2552,6 +2711,7 @@ Rectangle {
                             anchors.fill: parent
                             propagateComposedEvents: true
                             onPressed: function(mouse) {
+                                app.blurPaneSearch();
                                 app.activePane = "right";
                                 mouse.accepted = false;
                             }
@@ -2594,7 +2754,7 @@ Rectangle {
         // Barra de Status (Statusbar com "Tema: segue o wallpaper")
         Statusbar {
             Layout.fillWidth: true
-            totalItems: app.viewMode === "kde" ? 1 : app.currentEntries.length
+            totalItems: app.viewMode === "kde" ? 1 : app.activeEntries().length
             selectedItem: app.activeSelectedItem
             selectedCount: app.activeSelectedCount
             transferState: app.transferState
@@ -2609,21 +2769,16 @@ Rectangle {
         id: sortMenu
         z: 101
         anchors.fill: parent
-        sortField: app.sortField
-        sortDirection: app.sortDirection
-        groupByType: app.groupByType
+        sortField: app.sortMenuPane === "right" ? app.rightSortField : app.sortField
+        sortDirection: app.sortMenuPane === "right" ? app.rightSortDirection : app.sortDirection
+        groupByType: app.sortMenuPane === "right" ? app.rightGroupByType : app.groupByType
         onSortFieldSelected: function(field) {
-            app.sortField = field;
-            app.filterAndDisplayEntries();
+            app.setSortField(app.sortMenuPane, field);
         }
         onSortDirectionSelected: function(dir) {
-            app.sortDirection = dir;
-            app.filterAndDisplayEntries();
+            app.setSortDirection(app.sortMenuPane, dir);
         }
-        onToggleGroupByType: {
-            app.groupByType = !app.groupByType;
-            app.filterAndDisplayEntries();
-        }
+        onToggleGroupByType: app.toggleGroup(app.sortMenuPane)
     }
 
     // Menu de Contexto Flutuante Pixel-Perfect

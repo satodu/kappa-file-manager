@@ -10,6 +10,7 @@ Rectangle {
     property string currentFolder: "Home"
     property string activePlate: "01 // ARQUIVOS"
     property alias searchQuery: searchInput.text
+    property bool showSearch: true
     readonly property bool isSearchFocused: searchInput.activeFocus
     readonly property bool isPt: I18n.lang.startsWith("pt")
     readonly property int effectiveRadius: (typeof app !== "undefined" && app && app.systemRadius !== undefined) ? app.systemRadius : Tokens.radius
@@ -111,6 +112,7 @@ Rectangle {
 
         // Campo de Busca Inline com atalho Ctrl+F
         Rectangle {
+            visible: root.showSearch
             implicitWidth: 320
             implicitHeight: 34
             radius: root.effectiveRadius
