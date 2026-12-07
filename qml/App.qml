@@ -2888,7 +2888,8 @@ Rectangle {
                     sortDirection: app.sortDirection
                     groupByType: app.groupByType
                     onNavigateRequested: function(p) {
-                        if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
+                        if (p === "mtp:up") app.mtpUp();
+                        else if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
                         else app.loadFolder(p);
                     }
                     onViewModeRequested: function(mode) {
@@ -3043,7 +3044,8 @@ Rectangle {
                                 viewMode: app.viewMode === "mtp" ? (app.mtpGrid ? "grid" : "list") : (app.viewMode === "kde" ? "list" : app.viewMode)
                                 onNavigateRequested: function(p) {
                                     app.activePane = "left";
-                                    if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
+                                    if (p === "mtp:up") app.mtpUp();
+                        else if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
                                     else app.loadFolder(p);
                                 }
                                 onViewModeRequested: function(mode) {

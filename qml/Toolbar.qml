@@ -219,6 +219,11 @@ Rectangle {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
+                    if (root.customCrumbs) {
+                        root.navigateRequested("mtp:up");
+                        if (typeof app !== "undefined" && app) app.forceActiveFocus();
+                        return;
+                    }
                     var parts = root.currentPath.split("/").filter(function(p) { return p.length > 0 });
                     if (parts.length > 0) {
                         parts.pop();
