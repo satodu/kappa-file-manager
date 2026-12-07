@@ -396,6 +396,77 @@ async fn main() {
                 }
                 return;
             }
+            "--mtp-browse" => {
+                // --mtp-browse <bus:devnum> [storage_id [nome_pasta_1 ... nome_pasta_n]]: storages, raiz ou a pasta final (por nome)
+                let device = args.get(2).map(String::as_str).unwrap_or("");
+                let storage = args.get(3).map(String::as_str);
+                let folders: Vec<&str> = args.iter().skip(4).map(String::as_str).collect();
+                println!("{}", ops::mtp::browse(device, storage, &folders));
+                return;
+            }
+            "--mtp-ping" => {
+                // --mtp-ping: só enumera o USB (não abre sessão); usado para detectar liga/desliga sem atrapalhar uma cópia
+                println!("{}", ops::mtp::ping());
+                return;
+            }
+            "--mtp-pull" | "--mtp-push" | "--mtp-relocate" => {
+                // --mtp-pull <dev> <storage> <pasta_local> <copy|move> <caminho_no_celular>...
+                // --mtp-push <dev> <storage> <pasta_no_celular|/> <copy|move> <caminho_local>...
+                // --mtp-relocate <dev> <storage> <pasta_destino|/> <copy|move> <caminho_no_celular>...
+                let a: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+                let result = if a.len() < 5 {
+                    Err("Argumentos insuficientes".to_string())
+                } else {
+                    match args[1].as_str() {
+                        "--mtp-pull" => ops::mtp_xfer::pull(a[0], a[1], a[2], a[3], &a[4..]),
+                        "--mtp-push" => ops::mtp_xfer::push(a[0], a[1], a[2], a[3], &a[4..]),
+                        _ => ops::mtp_xfer::relocate(a[0], a[1], a[2], a[3], &a[4..]),
+                    }
+                };
+                if let Err(e) = result {
+                    println!("{}", serde_json::json!({ "event": "error", "error": e }));
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--mtp-delete" => {
+                // --mtp-delete <dev> <storage> <caminho_no_celular>...: exclusão permanente no celular
+                let a: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+                let out = if a.len() < 3 {
+                    serde_json::json!({ "ok": false, "error": "Argumentos insuficientes" })
+                } else {
+                    match ops::mtp_xfer::delete(a[0], a[1], &a[2..]) {
+                        Ok(n) => serde_json::json!({ "ok": true, "deleted": n }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }
+                };
+                println!("{}", out);
+                return;
+            }
+            "--mtp-rename" | "--mtp-mkdir" => {
+                // --mtp-rename <dev> <storage> <caminho> <novo_nome> | --mtp-mkdir <dev> <storage> <pasta_pai|/> <nome>
+                let a: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+                let out = if a.len() < 4 {
+                    serde_json::json!({ "ok": false, "error": "Argumentos insuficientes" })
+                } else {
+                    let r = if args[1] == "--mtp-rename" { ops::mtp_xfer::rename(a[0], a[1], a[2], a[3]) } else { ops::mtp_xfer::mkdir(a[0], a[1], a[2], a[3]) };
+                    match r {
+                        Ok(name) => serde_json::json!({ "ok": true, "name": name }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }
+                };
+                println!("{}", out);
+                return;
+            }
+            "--mtp-clean" => {
+                ops::mtp_xfer::clean_open_cache();
+                return;
+            }
+            "--mtp-json" => {
+                // --mtp-json: celulares em modo MTP ligados (só leitura, via libmtp)
+                println!("{}", ops::mtp::list());
+                return;
+            }
             "--cloud-json" => {
                 println!("{}", ops::cloud::list());
                 return;

@@ -6,7 +6,7 @@
 
 A brutalist, high-performance file manager made **for** the **Ryoku OS** ecosystem, with a **Rust** backend and a native **QML / Quickshell** interface.
 
-> Version **1.0.0**. Kappa is an independent community project. It is **not an official Ryoku app** and is not maintained by the Ryoku team.
+> Version **1.1.0**. Kappa is an independent community project. It is **not an official Ryoku app** and is not maintained by the Ryoku team.
 
 Inspired by the depth and robustness of **KDE Dolphin**, Kappa takes Dolphin's best ideas (transparent device browsing, KIO-Fuse, KDE Connect integration, XDG places, a clean separation of model and view) and rebuilds them from scratch on a fast **Rust 2024** core, wearing the Ryoku design system.
 
@@ -45,6 +45,7 @@ Inspired by the depth and robustness of **KDE Dolphin**, Kappa takes Dolphin's b
 - **Safe opening:** opening a script, program or `.desktop` launcher asks for confirmation first, judged by the file content and not only its name.
 - **Safe deletion:** `Del` opens a confirmation and moves items to the trash; `Shift+Del` deletes permanently after an explicit confirmation.
 - **Usable path bar:** click an empty area or press `Ctrl+L` to type a path, with suggestions, `Tab` completion and a clear message for paths that do not exist. In narrow windows the first levels fold into a `…` menu and the editing field grows over the neighbouring buttons.
+- **Android phones over USB (MTP):** a phone or handheld in *File transfer* mode appears in the sidebar and opens as a screen with the device header and one card per storage (used, free, total, shortcuts to Downloads, Camera, Pictures...). Inside it behaves like any folder: list or grid, sorting, search and category chips, multi-selection, open a file (downloaded to a private temporary folder), copy, cut, paste, rename, new folder and permanent delete, with the same progress card. In split view the phone takes the left pane and you can copy or move to the other pane. Built in through `libmtp`; no extra helper to install, and a lost cable is detected and recovered from automatically.
 - **Scrollable sidebar:** in short windows the sidebar sections scroll and the footer stays in place.
 - **Pinned places:** drag a folder from the file list onto the sidebar to pin it under *Places* with a random kanji as its icon; hover a pin and click `✕` to remove it.
 - **Reopens where you left:** Kappa remembers only the last folder (`~/.config/kappa/state.json`) and opens there next time.
@@ -84,6 +85,7 @@ The interface talks to the backend through a small command-line interface that p
 ### Requirements
 
 - **Quickshell** and **Qt 6** on a Wayland desktop (KDE, GNOME, Sway, Hyprland, niri, ...). Ryoku OS is optional: if `ryoku-desktop` is installed Kappa follows its theme, radius and language; otherwise it uses its own palette, the system light/dark setting and `LANG`
+- **libmtp** for Android phones in MTP mode
 - **Rust and Cargo** (edition 2024) to build from source
 - Optional: `kdeconnect` and `kio-fuse` for phone integration, `matugen` for the Kappa-only theme, `swww` for "set as wallpaper", `rclone` for Google Drive / OneDrive, `sshfs` for SSH servers
 
@@ -134,7 +136,8 @@ The interface finds the backend through `KAPPA_BACKEND` and falls back to `targe
 ### Known limitations
 
 - The KDE Connect device screen shows the live battery (with charging state) and cellular network (type and signal), refreshed every 5 seconds from `kdeconnectd` over D-Bus. KDE Connect exposes no storage size, so that card only tells whether the phone is mounted. Actions such as ping and ring call the real `kdeconnect-cli`.
-- Archive support covers `.zip`, `.tar`, `.tar.gz` and `.tgz`; password-protected zips and other formats (`.7z`, `.rar`, `.tar.xz`) are not supported yet.
+- Archive support covers extracting `.zip`, `.7z`, `.tar`, `.tar.gz` and `.tgz` (compressing makes `.zip` and `.tar.gz`); password-protected archives and other formats (`.rar`, `.tar.xz`, `.zst`) are not supported yet.
+- Android phones (MTP) can be browsed, copied to and from, renamed and deleted from, but not yet dragged onto a pane, opened with "Open with…" or inspected in the details panel; the phone only fills the left pane in split view. Copying between two storages of the same phone goes through the computer. Nintendo Switch has not been tested.
 - "Open terminal here" uses `$TERMINAL` or the first terminal it finds (`ghostty`, `kitty`, `alacritty`, `foot`, `konsole`, `xterm`).
 
 ---

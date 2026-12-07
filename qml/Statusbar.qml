@@ -77,26 +77,32 @@ Rectangle {
 
         Item { Layout.fillWidth: true }
 
-        // Indicador de Tema: abre o diálogo de Aparência
-        RowLayout {
+        // Indicador de Tema: abre o diálogo de Aparência (o MouseArea fica fora do layout para poder preencher o item)
+        Item {
             id: themeIndicator
-            spacing: 6
+            implicitWidth: themeRow.implicitWidth
+            implicitHeight: themeRow.implicitHeight
 
-            Rectangle {
-                width: 6
-                height: 6
-                radius: 3
-                color: KappaTheme.sun
-            }
+            RowLayout {
+                id: themeRow
+                spacing: 6
 
-            Text {
-                textFormat: Text.PlainText
-                text: KappaTheme.fixed
-                      ? (root.isPt ? "Tema: fixo · " : "Theme: fixed · ") + KappaTheme.summary
-                      : (root.isPt ? "Tema: segue o wallpaper" : "Theme: follows wallpaper")
-                font.family: Tokens.ui
-                font.pixelSize: 12
-                color: themeArea.containsMouse ? KappaTheme.ink : KappaTheme.inkDim
+                Rectangle {
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: KappaTheme.sun
+                }
+
+                Text {
+                    textFormat: Text.PlainText
+                    text: KappaTheme.fixed
+                          ? (root.isPt ? "Tema: fixo · " : "Theme: fixed · ") + KappaTheme.summary
+                          : (root.isPt ? "Tema: segue o wallpaper" : "Theme: follows wallpaper")
+                    font.family: Tokens.ui
+                    font.pixelSize: 12
+                    color: themeArea.containsMouse ? KappaTheme.ink : KappaTheme.inkDim
+                }
             }
 
             MouseArea {

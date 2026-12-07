@@ -13,6 +13,9 @@ Rectangle {
     property var pinnedList: []
     property bool canPin: false
     property var cloudList: []
+    property var mtpList: []
+    // Id do celular MTP aberto na visão principal (vazio fora da visão MTP)
+    property string activeMtpId: ""
     property string cloudBusy: ""
     signal cloudClicked(var remote)
     signal cloudUnmountRequested(string name)
@@ -28,6 +31,7 @@ Rectangle {
     signal unpinRequested(string path)
     signal navigateRequested(string path)
     signal kdeDeviceClicked(var device)
+    signal mtpClicked(var device)
     signal deviceMountRequested(var device)
     signal deviceEjectRequested(string blockOrPath)
 
@@ -592,6 +596,87 @@ Rectangle {
                             textFormat: Text.PlainText
                             anchors.centerIn: parent
                             text: "KDE"
+                            font.family: Tokens.mono
+                            font.pixelSize: 9
+                            font.bold: true
+                            color: KappaTheme.sun
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5a. Celulares MTP (libmtp): aparecem quando há aparelho ligado em modo transferência
+        Repeater {
+            model: root.mtpList
+
+            delegate: Rectangle {
+                id: mtpDelegate
+                required property var modelData
+                readonly property string label: modelData.name || modelData.model || modelData.manufacturer || (root.isPt ? "Dispositivo MTP" : "MTP device")
+                readonly property bool isActive: root.activeMtpId !== "" && root.activeMtpId === modelData.id
+                Layout.fillWidth: true
+                Layout.preferredHeight: 36
+                radius: root.effectiveRadius
+                color: isActive ? KappaTheme.tint10 : (mtpMouse.containsMouse ? KappaTheme.tint5 : "transparent")
+
+                // Marcador do lugar atual: mesma barra de 2px dos outros itens
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 2
+                    color: KappaTheme.sun
+                    visible: mtpDelegate.isActive
+                }
+
+                MouseArea {
+                    id: mtpMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (typeof app !== "undefined" && app) app.forceActiveFocus();
+                        root.mtpClicked(mtpDelegate.modelData);
+                    }
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 8
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "󰕓"
+                        font.family: Tokens.mono
+                        font.pixelSize: 14
+                        color: KappaTheme.inkDim
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: mtpDelegate.label
+                        elide: Text.ElideRight
+                        font.family: Tokens.ui
+                        font.pixelSize: 13
+                        color: KappaTheme.ink
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 35
+                        Layout.preferredHeight: 16
+                        radius: 3
+                        color: "transparent"
+                        border.width: 1
+                        border.color: KappaTheme.sun
+
+                        Text {
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: "MTP"
                             font.family: Tokens.mono
                             font.pixelSize: 9
                             font.bold: true

@@ -1,4 +1,4 @@
-//! Compactação (.zip, .tar.gz) e extração (.zip, .tar, .tar.gz/.tgz) com foco em segurança.
+//! Compactação (.zip, .tar.gz) e extração (.zip, .tar, .tar.gz/.tgz, .7z) com foco em segurança.
 //!
 //! Regras de segurança da extração:
 //! - o conteúdo vai sempre para uma pasta NOVA criada com `create_dir` (nunca sobrescreve nada);
@@ -212,7 +212,7 @@ fn create_unique_dir(parent: &Path, base: &str) -> io::Result<PathBuf> {
 fn archive_stem(path: &Path) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let lower = name.to_lowercase();
-    for ext in [".tar.gz", ".tgz", ".zip", ".tar"] {
+    for ext in [".tar.gz", ".tgz", ".zip", ".tar", ".7z"] {
         if lower.ends_with(ext) && name.len() > ext.len() {
             return name[..name.len() - ext.len()].to_string();
         }
@@ -272,11 +272,12 @@ impl<R: Read> Read for CountingReader<R> {
 
 // ─── extração ────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Detected {
     Zip,
     Gzip,
     Tar,
+    SevenZ,
 }
 
 fn detect(path: &Path) -> io::Result<Detected> {
@@ -286,13 +287,16 @@ fn detect(path: &Path) -> io::Result<Detected> {
     if n >= 4 && head[0] == b'P' && head[1] == b'K' && matches!((head[2], head[3]), (3, 4) | (5, 6)) {
         return Ok(Detected::Zip);
     }
+    if n >= 6 && head[..6] == [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c] {
+        return Ok(Detected::SevenZ);
+    }
     if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
         return Ok(Detected::Gzip);
     }
     if n >= 262 && &head[257..262] == b"ustar" {
         return Ok(Detected::Tar);
     }
-    Err(err("formato de arquivo compactado não suportado (use .zip, .tar ou .tar.gz)"))
+    Err(err("formato de arquivo compactado não suportado (use .zip, .7z, .tar ou .tar.gz)"))
 }
 
 struct Extractor {
@@ -415,6 +419,7 @@ pub fn extract(archive: &Path, out_dir: &Path) -> io::Result<PathBuf> {
         Detected::Zip => extract_zip(archive, &root, archive_size),
         Detected::Gzip => extract_tar(archive, &root, archive_size, true),
         Detected::Tar => extract_tar(archive, &root, archive_size, false),
+        Detected::SevenZ => extract_7z(archive, &root, archive_size),
     };
 
     match result {
@@ -510,6 +515,110 @@ fn extract_zip(archive: &Path, root: &Path, archive_size: u64) -> io::Result<(u6
         prog.done = done;
         prog.index = 0;
     }
+    prog.done = prog.total.max(done);
+    prog.emit(true);
+    Ok((ex.written, ex.skipped))
+}
+
+/// Memória máxima (KiB) que o leitor de .7z aceita para dicionários e cabeçalhos
+const SEVENZ_MEM_LIMIT_KB: usize = 512 * 1024;
+
+fn extract_7z(archive: &Path, root: &Path, archive_size: u64) -> io::Result<(u64, u64)> {
+    use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
+
+    let file = File::open(archive)?;
+    let mut reader = ArchiveReader::new_with_memory_limit(file, Password::empty(), SEVENZ_MEM_LIMIT_KB)
+        .map_err(|e| err(format!("7z inválido ou protegido por senha: {e}")))?;
+
+    // Checagens prévias sobre o índice: entradas, tamanho declarado, senha
+    let (count, declared_total, encrypted) = {
+        let a = reader.archive();
+        let mut total: u64 = 0;
+        let mut enc = false;
+        for (i, f) in a.files.iter().enumerate() {
+            total = total.saturating_add(f.size());
+            if f.has_stream() && a.is_file_encrypted(i) {
+                enc = true;
+            }
+        }
+        (a.files.len() as u64, total, enc)
+    };
+    if encrypted {
+        return Err(err("arquivo protegido por senha não é suportado"));
+    }
+    if count > MAX_ENTRIES {
+        return Err(err("arquivo compactado com entradas demais (limite de 1.000.000)"));
+    }
+    if declared_total > MAX_TOTAL_BYTES {
+        return Err(err("conteúdo extraído excede o limite de 100 GiB"));
+    }
+    if declared_total.saturating_add(DISK_RESERVE) > available_space(root) {
+        return Err(err("espaço em disco insuficiente"));
+    }
+
+    let mut ex = Extractor::new(root, archive_size);
+    let mut prog = Progress::new(declared_total, 1, root);
+    emit(json!({ "event": "start", "mode": "extract", "total": declared_total, "items": 1, "dest": root }));
+
+    let mut done: u64 = 0;
+    let mut failure: Option<io::Error> = None;
+    let outcome = reader.for_each_entries_with_decision(|entry, data| {
+        let step = (|| -> io::Result<()> {
+            ex.count_entry()?;
+            if entry.is_anti_item() {
+                ex.skipped += 1;
+                return Ok(());
+            }
+            let Some(rel) = safe_relative(entry.name().as_bytes(), true) else {
+                ex.skipped += 1;
+                return Ok(());
+            };
+            prog.name = rel.to_string_lossy().to_string();
+            // Permissões Unix vêm nos 16 bits altos quando o bit 0x8000 está ligado
+            let attrs = entry.windows_attributes();
+            let unix = if attrs & 0x8000 != 0 { Some(attrs >> 16) } else { None };
+            let mode = unix.unwrap_or(if entry.is_directory() { 0o755 } else { 0o644 });
+            let kind_bits = mode & 0o170000;
+
+            if entry.is_directory() {
+                ex.make_dir(&rel, mode)?;
+            } else if kind_bits == 0o120000 {
+                let mut target = Vec::new();
+                data.take(MAX_SYMLINK_TARGET + 1).read_to_end(&mut target)?;
+                if target.len() as u64 > MAX_SYMLINK_TARGET {
+                    ex.skipped += 1;
+                } else {
+                    ex.make_symlink(&rel, &target)?;
+                }
+            } else if kind_bits != 0 && kind_bits != 0o100000 {
+                ex.skipped += 1;
+            } else {
+                if !ex.seen.insert(rel.clone()) {
+                    ex.skipped += 1;
+                    return Ok(());
+                }
+                ex.compressed_hint = archive_size;
+                let mut counter = done;
+                let mut on_bytes = |n: u64| { counter += n; counter };
+                ex.write_file(&rel, mode, data, entry.size(), &mut prog, &mut on_bytes)?;
+                done = counter;
+            }
+            prog.done = done;
+            prog.index = 0;
+            Ok(())
+        })();
+        match step {
+            Ok(()) => Ok(EntryDecision::Continue),
+            Err(e) => {
+                failure = Some(e);
+                Ok(EntryDecision::Stop)
+            }
+        }
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    outcome.map_err(|e| err(format!("7z inválido: {e}")))?;
     prog.done = prog.total.max(done);
     prog.emit(true);
     Ok((ex.written, ex.skipped))
@@ -849,6 +958,57 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn extracts_7z_into_new_folder_and_rejects_garbage() {
+        // Gera o .7z com o 7z do sistema; sem ele o teste é pulado (o leitor em si é o do crate)
+        let src = scratch("7z-src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/b.txt"), b"bravo").unwrap();
+        let out = scratch("7z-out");
+        let archive = out.join("pack.7z");
+        let made = std::process::Command::new("7z").arg("a").arg("-bd").arg(&archive).arg(".").current_dir(&src).output();
+        if made.map(|o| !o.status.success()).unwrap_or(true) {
+            eprintln!("7z indisponível: teste pulado");
+        } else {
+            assert_eq!(detect(&archive).unwrap(), Detected::SevenZ);
+            let root = extract(&archive, &out).unwrap();
+            assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"alpha");
+            assert_eq!(fs::read(root.join("sub/b.txt")).unwrap(), b"bravo");
+            assert_eq!(root.file_name().unwrap(), "pack");
+        }
+        // 7z hostil: `..`, caminho absoluto e links que escapam. Nada pode sair da pasta de destino.
+        let hostile = scratch("7z-hostile");
+        let work = hostile.join("work");
+        fs::create_dir_all(work.join("in")).unwrap();
+        fs::write(hostile.join("evil.txt"), b"evil").unwrap();
+        fs::write(work.join("in/ok.txt"), b"ok").unwrap();
+        fs::write(work.join("in/empty.txt"), b"").unwrap();
+        symlink("/etc/passwd", work.join("in/abs-link")).unwrap();
+        symlink("../../x", work.join("in/up-link")).unwrap();
+        let h7z = hostile.join("h.7z");
+        let abs = hostile.join("evil.txt");
+        let made = std::process::Command::new("7z").args(["a", "-bd", "-snl", "-spf"]).arg(&h7z).arg("in").arg("../evil.txt").arg(&abs).current_dir(&work).output();
+        if made.map(|o| o.status.success()).unwrap_or(false) {
+            let dest = hostile.join("out");
+            fs::create_dir_all(&dest).unwrap();
+            let root = extract(&h7z, &dest).unwrap();
+            assert_eq!(fs::read(root.join("in/ok.txt")).unwrap(), b"ok");
+            assert!(root.join("in/empty.txt").is_file(), "arquivo vazio é criado");
+            assert!(!root.join("in/abs-link").exists() && fs::symlink_metadata(root.join("in/abs-link")).is_err(), "link absoluto é descartado");
+            assert!(fs::symlink_metadata(root.join("in/up-link")).is_err(), "link que sobe é descartado");
+            // Nada foi escrito fora de `out/<nome>`
+            let outside: Vec<_> = fs::read_dir(&dest).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+            assert_eq!(outside, vec![std::ffi::OsString::from("h")]);
+            assert_eq!(fs::read(hostile.join("evil.txt")).unwrap(), b"evil", "origem intacta");
+        }
+        // Cabeçalho de 7z seguido de lixo: erro, e nenhuma pasta fica para trás
+        let bad = out.join("bad.7z");
+        fs::write(&bad, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 4, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]).unwrap();
+        assert!(extract(&bad, &out).is_err());
+        assert!(!out.join("bad").exists(), "pasta parcial removida");
     }
 
     /// Monta um .tar.gz "à mão", com o nome da entrada escrito direto no cabeçalho (sem a validação do crate)

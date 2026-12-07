@@ -35,11 +35,11 @@ Kappa is a file manager, so it handles untrusted names, links, paths and archive
 - The usage bars in the sidebar come from `statvfs` on the mount point of each *local* mounted disk (numbers only). Network devices (KDE Connect) are skipped, so a hung share cannot block the places refresh.
 - A folder is listed in a separate process with a cap of 200,000 entries (the app says when it truncates), so huge folders cannot freeze or exhaust the window. Image previews load asynchronously, only for regular files (a FIFO or device named `x.png` is never opened), only from a short list of formats and up to 32 MiB. Pipes, sockets and devices are skipped by copy and compress, symbolic links are never followed (no link loops), and a stuck folder load is killed as soon as you navigate elsewhere.
 
-**Archives (`.zip`, `.tar`, `.tar.gz`, `.tgz`)**
+**Archives (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tgz`)**
 - Extraction always goes to a brand new folder; nothing existing is overwritten. On any error the partial folder is removed.
 - Entries with absolute paths, `..`, control characters or over-long names are skipped (zip-slip). Writes never go through a symbolic link and files are opened with `O_NOFOLLOW | O_EXCL`.
 - Symbolic links are recreated only if relative and pointing inside the destination. Hard links, devices, pipes and sockets are skipped. setuid/setgid/sticky bits and group/other write are dropped, and ownership is never restored.
-- Limits against decompression bombs: 1,000,000 entries, 100 GiB total, a compression-ratio check, no entry larger than it declares, and a free-disk-space reserve. Password-protected zips are refused.
+- Limits against decompression bombs: 1,000,000 entries, 100 GiB total, a compression-ratio check, no entry larger than it declares, and a free-disk-space reserve. Password-protected zips and 7z archives are refused. `.7z` is read by a pure-Rust decoder (`sevenz-rust2`, no external `7z` program) through the same extractor as `.zip`, so every rule above applies to it; its decoder memory is capped at 512 MiB. Unix permissions and symlinks stored in a 7z go through the same checks as in a zip. Other formats (`.rar`, `.tar.xz`, `.tar.bz2`, `.zst`) are recognised as archives but never extracted.
 - Compression never follows symbolic links, skips pipes/sockets/devices, never includes its own output, never overwrites an existing archive, writes to a private temporary file and publishes it atomically. New archives are created with mode `0600`.
 
 **Copy and move**
@@ -78,9 +78,20 @@ Kappa is a file manager, so it handles untrusted names, links, paths and archive
 - Plain FTP is not supported (it is unencrypted). FTP/FTPS would be a separate feature.
 - A slow or hung remote can make a listing wait (the same limit as any network mount); mounting gives up after 60 seconds.
 
+**Android phones (MTP, libmtp)**
+- Kappa talks to the phone through `libmtp` (FFI, no `gvfs`/`kio` helper). It only lists the USB bus without opening the device (`--mtp-ping`, every 5 s, paused while you browse or copy); a session is opened only for a real action.
+- Object ids on Android are valid for one session only, so every operation receives *names* from the storage root (`Roms/megadrive/game.zip`) and resolves them inside a single session. A path segment must be a plain name: no `/`, no control characters, no `.`/`..`, at most 255 bytes, depth at most 64. Entries the device lists with such names are hidden, never addressed, so a hostile device cannot make a name turn into another path.
+- Only one Kappa process talks to the device at a time (`flock` on `$XDG_RUNTIME_DIR/kappa/mtp.lock`, `0600`, `O_NOFOLLOW`; released if the process dies). The background refresh never waits for it.
+- Names coming from the device are sanitised before becoming local files (`/` and control characters become `_`, empty/`.`/`..`/over-long names are skipped and counted). Local files are created with `O_NOFOLLOW | O_EXCL`, never overwrite (`name (1)`), and keep the usual permissions (`0644`, folders `0755`; no special bits).
+- Downloading checks the free disk space against the size the device declares (a 256 MiB reserve stays free) and checks the received size. "Move" deletes the source only after that check; any failure removes the partial copy and keeps the original. Uploading reads local files with `O_NOFOLLOW`, skips symbolic links, pipes and devices (counted in `skipped`), checks the size the phone stored, and a local source is removed only after that check and only if it is a regular file or an emptied folder. A folder holding a mount point is refused for "move".
+- Limits: 200,000 entries and depth 64 per operation; folders list at most 2,000 items.
+- Deleting on the phone is always permanent (MTP has no trash) and always goes through the confirmation modal. All paths are resolved before anything is deleted, so one wrong path deletes nothing. Rename/new folder use the same single-component name rules and refuse an existing name.
+- Opening a file downloads it to `$XDG_RUNTIME_DIR/kappa/mtp-open/` (RAM, every folder created `0700`) and hands it to the normal open check: an executable, script or launcher still asks for confirmation. That folder is emptied every time Kappa starts (`--mtp-clean`).
+- Cancel (`Esc`) sends SIGTERM; the libmtp progress callback aborts the transfer and the partial file is removed on both sides. libmtp's diagnostics go to stderr, never to the JSON the app reads.
+
 **Logs, history and caches**
 - Kappa keeps no history: no recent files, no search history, no remembered tabs. The one thing it remembers is the last folder, so it can reopen there: a single path in `~/.config/kappa/state.json` (directory `0700`), overwritten on each navigation, validated as a plain absolute path on load, ignored if the folder is gone, and never read or written when `KAPPA_START` is set. Thumbnails are decoded in memory and never written to `~/.cache/thumbnails` or anywhere else.
-- The only files Kappa writes are in `~/.config/kappa/`: `theme.json` (colour settings), `state.json` (the last folder) and `places.json` (pinned folders), `servers.json` (SSH targets, no passwords) and `open-defaults.json` (Kappa-only default app per extension). Cloud mount points and rclone's write cache live under `$XDG_RUNTIME_DIR/kappa/` (RAM, `0700`).
+- The only files Kappa writes are in `~/.config/kappa/`: `theme.json` (colour settings), `state.json` (the last folder) and `places.json` (pinned folders), `servers.json` (SSH targets, no passwords) and `open-defaults.json` (Kappa-only default app per extension). Cloud mount points, rclone's write cache, the MTP lock and the temporary copies of phone files opened from Kappa live under `$XDG_RUNTIME_DIR/kappa/` (RAM, `0700`).
 - Error messages shown in the app are not logged by Kappa itself. Qt/Quickshell warnings go to a log under `/run/user/<uid>/` (RAM, readable only by you).
 
 **Drag and drop, clipboard and URIs**

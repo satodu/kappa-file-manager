@@ -1,12 +1,12 @@
 # Maintainer: satodu <sato.du@gmail.com>
 pkgname=kappa-file-manager
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc='Brutalist file manager for Ryoku OS and any Wayland desktop (Rust core, Quickshell UI); independent community project'
 arch=('x86_64' 'aarch64')
 url='https://github.com/satodu/kappa-file-manager'
 license=('0BSD')
-depends=('quickshell' 'ttf-nerd-fonts-symbols' 'xdg-utils' 'glib2' 'udisks2' 'gcc-libs' 'glibc')
+depends=('quickshell' 'ttf-nerd-fonts-symbols' 'xdg-utils' 'glib2' 'udisks2' 'gcc-libs' 'glibc' 'libmtp')
 makedepends=('cargo')
 optdepends=('ryoku-desktop: follow the Ryoku theme, radius and language'
             'ttf-space-grotesk: interface font'

@@ -27,7 +27,7 @@ Item {
     readonly property bool isArchive: {
         if (!targetItem || targetItem.is_dir || !targetItem.name) return false;
         var n = targetItem.name.toLowerCase();
-        return n.endsWith(".zip") || n.endsWith(".tar") || n.endsWith(".tar.gz") || n.endsWith(".tgz");
+        return n.endsWith(".zip") || n.endsWith(".tar") || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".7z");
     }
     readonly property bool isFolderContext: root.targetItem === null
     readonly property real menuWidth: root.isAudio ? 268 : 252

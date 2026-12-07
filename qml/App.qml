@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import "Kappa/Ui/Singletons"
+import "KindTable.js" as KindTable
 
 Rectangle {
     id: app
@@ -438,6 +439,101 @@ Rectangle {
         }
     }
 
+    // Lista completa de celulares MTP (abre sessão no aparelho, por isso só roda quando o ping detecta mudança)
+    Process {
+        id: mtpProc
+        command: [app.backendBin, "--mtp-json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    // Aparelho em uso por navegação ou cópia: mantém a lista atual
+                    if (data.busy) return;
+                    app.mtpApplyList(data.ok ? (data.devices || []) : []);
+                } catch (e) {
+                    // resposta ruim: mantém a lista atual em vez de esconder o celular
+                }
+            }
+        }
+    }
+
+    // Ping: só enumera o USB, sem abrir sessão. É o que roda a cada poucos segundos.
+    Process {
+        id: mtpCleanProc
+        command: [app.backendBin, "--mtp-clean"]
+        running: true
+    }
+
+    Process {
+        id: mtpPingProc
+        command: [app.backendBin, "--mtp-ping"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (!data.ok) return;
+                    app.mtpOnPing((data.devices || []).map(function(d) { return d.id; }).sort().join(","));
+                } catch (e) {}
+            }
+        }
+    }
+
+    Timer {
+        id: mtpRetryTimer
+        interval: 1200
+        onTriggered: if (!mtpBrowseProc.running && app.viewMode === "mtp") mtpBrowseProc.running = true
+    }
+
+    Process {
+        id: mtpBrowseProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (!data.ok) {
+                        // Falhas passageiras (aparelho ocupado, listagem recusada): tenta de novo antes de desistir
+                        var transient = ["device_busy", "busy", "list_failed", "device_not_found"].indexOf(data.kind) !== -1;
+                        if (transient && app.mtpRetries < 3) {
+                            app.mtpRetries++;
+                            app.mtpStatus = app.isPt ? "Tentando de novo…" : "Retrying…";
+                            mtpRetryTimer.restart();
+                            return;
+                        }
+                        app.mtpBrowseItems = [];
+                        app.mtpStatus = app.mtpErrorText(data.kind);
+                        return;
+                    }
+                    app.mtpRetries = 0;
+                    if (app.mtpPendingRename !== "") {
+                        var fresh = app.mtpPendingRename;
+                        app.mtpPendingRename = "";
+                        Qt.callLater(function() { app.mtpSelected = [fresh]; app.startMtpRename(); });
+                    }
+                    var list = data.items || [];
+                    if (data.kind === "storages") {
+                        app.mtpBrowseItems = list.map(function(s) {
+                            return { id: s.storage_id, name: s.name, is_folder: true, size: s.free, capacity: s.capacity, free: s.free, modified: 0, storage: true };
+                        });
+                    } else {
+                        app.mtpBrowseItems = list;
+                    }
+                    app.mtpStatus = list.length === 0 ? (app.isPt ? "Vazio" : "Empty") : "";
+                } catch (e) {
+                    app.mtpBrowseItems = [];
+                    app.mtpStatus = app.isPt ? "Resposta inválida do aparelho." : "Invalid response from the device.";
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: mtpAutoRefresh
+        interval: 5000
+        repeat: true
+        running: true
+        onTriggered: app.pingMtp()
+    }
+
     // Monitoramento reativo em tempo real de dispositivos conectados / montagens
     Timer {
         id: placesAutoRefresh
@@ -536,6 +632,369 @@ Rectangle {
     // Nuvem via rclone (Google Drive / OneDrive): o Kappa só lê os remotes e monta com escrita (cache em RAM).
     // Login e tokens ficam com o rclone (`rclone config`); o Kappa nunca abre o rclone.conf.
     property var cloudList: []
+    // Celulares em modo MTP (--mtp-json, libmtp). Consulta lenta: só a cada 10 s e ao abrir
+    property var mtpList: []
+    function refreshMtp() { if (!mtpProc.running) mtpProc.running = true; }
+    // Navegação MTP (--mtp-browse): storages e pastas, somente leitura
+    property string mtpDevice: ""
+    property string mtpDeviceName: ""
+    property var mtpStack: []
+    property var mtpBrowseItems: []
+    property string mtpStatus: ""
+    property bool mtpGrid: false
+    property int mtpRetries: 0
+    property string mtpDeviceVid: ""
+    property string mtpDevicePid: ""
+    property string mtpKnownIds: ""
+    property string mtpLastPingIds: "?"
+    property double mtpLastListAt: 0
+    // Seleção (nomes na pasta atual) e área de transferência do celular: { device, storage, paths: [relativos], action }
+    property var mtpSelected: []
+    property var mtpClip: null
+    readonly property bool dedicatedView: viewMode === "kde" || viewMode === "mtp"
+    // O painel em foco mostra o celular (tela cheia ou Painel A do split)
+    readonly property bool mtpActive: viewMode === "mtp" && (!isSplit || activePane === "left")
+
+    function pingMtp() {
+        // Navegando ou copiando: o aparelho já está em uso, não consulta o USB por cima
+        if (mtpBrowseProc.running || mtpDeleteProc.running || app.mtpBusy()) return;
+        if (!mtpPingProc.running) mtpPingProc.running = true;
+    }
+    function mtpOnPing(ids) {
+        var changed = ids !== app.mtpLastPingIds;
+        app.mtpLastPingIds = ids;
+        var transferring = app.transferState === "running" || app.transferState === "paused";
+        if (ids === "") {
+            // Cabo solto ou celular desligado: some da Sidebar e a tela avisa
+            if (app.mtpList.length > 0) app.mtpList = [];
+            app.mtpKnownIds = "";
+            if (app.viewMode === "mtp" && !transferring) {
+                app.mtpBrowseItems = [];
+                app.mtpStatus = app.isPt ? "Celular desconectado. Reconecte o cabo; a tela volta sozinha." : "Phone disconnected. Plug it back in; this view recovers by itself.";
+            }
+            return;
+        }
+        if (ids === app.mtpKnownIds || transferring) return;
+        // Mudou: lista completa agora. Sem mudança mas ainda desconhecido: tenta de novo no máximo a cada 10 s.
+        if (changed || Date.now() - app.mtpLastListAt > 10000) {
+            app.mtpLastListAt = Date.now();
+            app.refreshMtp();
+        }
+    }
+    function mtpApplyList(devices) {
+        // Só troca a lista se mudou: reatribuir recria os itens da Sidebar e eles "piscam"
+        if (JSON.stringify(devices) !== JSON.stringify(app.mtpList)) app.mtpList = devices;
+        app.mtpKnownIds = devices.map(function(d) { return d.id; }).sort().join(",");
+        if (app.viewMode !== "mtp" || devices.length === 0) return;
+        for (var i = 0; i < devices.length; i++) if (devices[i].id === app.mtpDevice) return;
+        // O número do aparelho no USB muda ao reconectar: reata ao mesmo modelo e recarrega a pasta
+        for (var j = 0; j < devices.length; j++) {
+            if (devices[j].vendor_id === app.mtpDeviceVid && devices[j].product_id === app.mtpDevicePid) {
+                app.mtpDevice = devices[j].id;
+                app.notify(app.isPt ? "Celular reconectado." : "Phone reconnected.");
+                app.mtpRetries = 0;
+                app.loadMtpLevel(true);
+                return;
+            }
+        }
+    }
+
+    function mtpClicked(dev) {
+        app.mtpDevice = dev.id;
+        app.mtpDeviceVid = dev.vendor_id || "";
+        app.mtpDevicePid = dev.product_id || "";
+        app.mtpDeviceName = dev.name || dev.model || dev.manufacturer || "MTP";
+        app.mtpStack = [];
+        app.viewMode = "mtp";
+        app.loadMtpLevel();
+    }
+    function mtpCrumbs() {
+        var names = [];
+        for (var i = 0; i < app.mtpStack.length; i++) names.push(app.mtpStack[i].name);
+        return names;
+    }
+    function mtpErrorText(kind) {
+        if (kind === "device_not_found") return app.isPt ? "Celular não encontrado. Desbloqueie e escolha Transferência de arquivos (MTP) na notificação USB." : "Phone not found. Unlock it and pick File transfer (MTP) in the USB notification.";
+        if (kind === "busy") return app.isPt ? "O aparelho está ocupado em outra operação." : "The device is busy with another operation.";
+        if (kind === "device_busy") return app.isPt ? "Aparelho ocupado ou sem permissão de acesso USB." : "Device busy or USB access denied.";
+        if (kind === "list_failed") return app.isPt ? "O aparelho recusou listar esta pasta. Tente de novo." : "The device refused to list this folder. Try again.";
+        if (kind === "path_not_found") return app.isPt ? "Pasta não encontrada no aparelho." : "Folder not found on the device.";
+        if (kind === "storage_unavailable") return app.isPt ? "Não foi possível ler os armazenamentos do aparelho." : "Could not read the device storages.";
+        return app.isPt ? "Erro ao ler o aparelho (" + kind + ")." : "Error reading the device (" + kind + ").";
+    }
+    function loadMtpLevel(keep) {
+        var cmd = [app.backendBin, "--mtp-browse", app.mtpDevice];
+        if (app.mtpStack.length > 0) {
+            // Ids de objeto do Android só valem numa sessão MTP: a descida vai por NOME, da raiz do storage até a pasta
+            cmd.push(String(app.mtpStack[0].storage_id));
+            for (var i = 1; i < app.mtpStack.length; i++) cmd.push(app.mtpStack[i].name);
+        }
+        // keep = recarga silenciosa (depois de copiar/mover): mantém busca, lista e seleção até a resposta chegar
+        if (keep !== true) {
+            app.resetSearch("left");
+            app.mtpBrowseItems = [];
+            app.mtpSelected = [];
+            app.mtpRetries = 0;
+            app.mtpStatus = app.isPt ? "Carregando…" : "Loading…";
+        }
+        mtpRetryTimer.stop();
+        if (mtpBrowseProc.running) mtpBrowseProc.running = false;
+        mtpBrowseProc.command = cmd;
+        mtpBrowseProc.running = true;
+    }
+    function mtpEnter(item) {
+        if (app.mtpStack.length === 0) {
+            app.mtpStack = [{ storage_id: item.id, folder_id: null, name: item.name }];
+        } else {
+            var top = app.mtpStack[app.mtpStack.length - 1];
+            app.mtpStack = app.mtpStack.concat([{ storage_id: top.storage_id, folder_id: item.id, name: item.name }]);
+        }
+        app.loadMtpLevel();
+    }
+    // Categoria de um item do celular pela extensão (mesmas chips da busca local)
+    function mtpCategory(item) {
+        if (item.is_folder) return "folder";
+        return KindTable.kindOf(item.name);
+    }
+    function mtpCounts() {
+        var counts = { all: 0, audio: 0, image: 0, doc: 0, folder: 0, code: 0 };
+        var match = app.makeNameMatcher(app.activeSearchQuery);
+        for (var i = 0; i < app.mtpBrowseItems.length; i++) {
+            var it = app.mtpBrowseItems[i];
+            if (it.storage || !match(it.name)) continue;
+            counts.all++;
+            var c = app.mtpCategory(it);
+            if (counts[c] !== undefined) counts[c]++;
+        }
+        return counts;
+    }
+
+    // Níveis da Toolbar: celular, depois cada storage/pasta. "mtp:N" = voltar mantendo N níveis da pilha.
+    function mtpToolbarCrumbs() {
+        var out = [{ label: app.mtpDeviceName, path: "mtp:0" }];
+        for (var i = 0; i < app.mtpStack.length; i++) out.push({ label: app.mtpStack[i].name, path: "mtp:" + (i + 1) });
+        return out;
+    }
+    // Atalho da primeira tela: entra no armazenamento já dentro de uma pasta (por nome)
+    function mtpQuickOpen(storage, names) {
+        var stack = [{ storage_id: storage.id, folder_id: null, name: storage.name }];
+        for (var i = 0; i < names.length; i++) stack.push({ storage_id: storage.id, folder_id: null, name: names[i] });
+        app.mtpStack = stack;
+        app.loadMtpLevel();
+    }
+    function mtpMetaText() {
+        var parts = [];
+        for (var i = 0; i < app.mtpList.length; i++) {
+            var d = app.mtpList[i];
+            if (d.id !== app.mtpDevice) continue;
+            if (d.manufacturer) parts.push(d.manufacturer);
+            if (d.model) parts.push(d.model);
+            parts.push("USB " + d.vendor_id + ":" + d.product_id);
+        }
+        return parts.join("  ·  ");
+    }
+    readonly property bool mtpConnected: {
+        for (var i = 0; i < app.mtpList.length; i++) if (app.mtpList[i].id === app.mtpDevice) return true;
+        return false;
+    }
+    function mtpTo(depth) {
+        if (isNaN(depth) || depth < 0 || depth > app.mtpStack.length) return;
+        app.mtpStack = app.mtpStack.slice(0, depth);
+        app.loadMtpLevel();
+    }
+    function mtpUp() {
+        if (app.mtpStack.length === 0) return;
+        app.mtpStack = app.mtpStack.slice(0, -1);
+        app.loadMtpLevel();
+    }
+    // ── Copiar, mover e colar com o celular ─────────────────────────────
+    function mtpStorageId() { return app.mtpStack.length > 0 ? String(app.mtpStack[0].storage_id) : ""; }
+    function mtpFolderRel() {
+        var names = [];
+        for (var i = 1; i < app.mtpStack.length; i++) names.push(app.mtpStack[i].name);
+        return names.join("/");
+    }
+    function mtpRelOf(name) {
+        var base = app.mtpFolderRel();
+        return base === "" ? name : base + "/" + name;
+    }
+    function mtpSelectedItems() {
+        var set = {};
+        for (var i = 0; i < app.mtpSelected.length; i++) set[app.mtpSelected[i]] = true;
+        var out = [];
+        for (var j = 0; j < app.mtpBrowseItems.length; j++) {
+            var it = app.mtpBrowseItems[j];
+            if (!it.storage && set[it.name] === true) out.push(it);
+        }
+        return out;
+    }
+    function mtpSelectAll() {
+        var match = app.makeNameMatcher(app.activeSearchQuery);
+        var cat = app.activeCategoryFilter;
+        var names = [];
+        for (var i = 0; i < app.mtpBrowseItems.length; i++) {
+            var it = app.mtpBrowseItems[i];
+            if (it.storage || !match(it.name)) continue;
+            if (cat !== "all" && app.mtpCategory(it) !== cat) continue;
+            names.push(it.name);
+        }
+        app.mtpSelected = names;
+    }
+    function mtpCopy(cut) {
+        if (app.mtpStack.length === 0) return;
+        var items = app.mtpSelectedItems();
+        if (items.length === 0) return;
+        app.mtpClip = {
+            device: app.mtpDevice,
+            storage: app.mtpStorageId(),
+            paths: items.map(function(it) { return app.mtpRelOf(it.name); }),
+            action: cut ? "cut" : "copy"
+        };
+        // Zera a área local: só uma origem vale por vez
+        app.clipboardPaths = [];
+        app.clipboardAction = "";
+        Quickshell.clipboardText = "";
+        app.notify((cut ? (app.isPt ? "Recortado: " : "Cut: ") : (app.isPt ? "Copiado: " : "Copied: ")) + items.length + (app.isPt ? " item(ns) do celular" : " item(s) from the phone"));
+    }
+    function mtpBusy() { return app.transferState === "running" || app.transferState === "paused"; }
+    // Cola dentro da pasta aberta do celular: do computador (envia) ou do próprio celular (copia/move lá dentro)
+    function mtpPaste() {
+        if (app.mtpBusy()) return;
+        if (app.mtpStack.length === 0) {
+            app.notify(app.isPt ? "Abra uma pasta do celular para colar." : "Open a phone folder to paste.");
+            return;
+        }
+        var dest = app.mtpFolderRel() === "" ? "/" : app.mtpFolderRel();
+        if (app.mtpClip) {
+            var c = app.mtpClip;
+            if (c.device !== app.mtpDevice || c.storage !== app.mtpStorageId()) {
+                app.notify(app.isPt ? "Copiar entre armazenamentos do celular: copie para o computador e envie de volta." : "Between phone storages: copy to the computer first, then send back.");
+                return;
+            }
+            var mode = c.action === "cut" ? "move" : "copy";
+            app.startArchiveOp(mode, ["--mtp-relocate", app.mtpDevice, c.storage, dest, mode].concat(c.paths), c.paths[0].split("/").pop(), c.paths.length, dest);
+            return;
+        }
+        var sources = app.clipboardSources();
+        if (sources.length === 0) return;
+        var m = app.clipboardAction === "cut" ? "move" : "copy";
+        app.startArchiveOp(m, ["--mtp-push", app.mtpDevice, app.mtpStorageId(), dest, m].concat(sources), sources[0].split("/").pop(), sources.length, dest);
+    }
+    // Do celular para uma pasta local (colar no painel local ou "para o outro painel")
+    function mtpPullTo(targetDir, mode, paths) {
+        if (app.mtpBusy() || !targetDir) return;
+        app.startArchiveOp(mode, ["--mtp-pull", app.mtpDevice, app.mtpStorageId(), targetDir, mode].concat(paths), paths[0].split("/").pop(), paths.length, targetDir);
+    }
+    function mtpPasteToLocal(targetDir) {
+        var c = app.mtpClip;
+        if (!c) return false;
+        if (c.device !== app.mtpDevice) {
+            app.notify(app.isPt ? "Esse item é de outro celular." : "That item belongs to another phone.");
+            return true;
+        }
+        var mode = c.action === "cut" ? "move" : "copy";
+        app.startArchiveOp(mode, ["--mtp-pull", c.device, c.storage, targetDir, mode].concat(c.paths), c.paths[0].split("/").pop(), c.paths.length, targetDir);
+        return true;
+    }
+    function mtpToOtherPane(mode) {
+        if (!app.isSplit) return;
+        var items = app.mtpSelectedItems();
+        if (items.length === 0) return;
+        app.mtpPullTo(app.rightPath, mode, items.map(function(it) { return app.mtpRelOf(it.name); }));
+    }
+    // ── Abrir, renomear, nova pasta e teclado no celular ────────────────
+    property var mtpRowNames: []
+    property bool mtpOpenPending: false
+    property bool renameIsMtp: false
+    property string mtpPendingRename: ""
+
+    // Pasta: entra. Arquivo: baixa para o cache temporário (com o cartão de progresso) e abre com o app padrão.
+    function mtpOpenItem(item) {
+        if (item.storage || item.is_folder) { app.mtpEnter(item); return; }
+        if (app.mtpBusy() || app.mtpStack.length === 0) return;
+        var cache = Quickshell.env("XDG_RUNTIME_DIR");
+        if (!cache) { app.notify(app.isPt ? "Sem pasta temporária para abrir o arquivo." : "No temporary folder to open the file."); return; }
+        cache = cache + "/kappa/mtp-open";
+        app.mtpOpenPending = true;
+        app.startArchiveOp("copy", ["--mtp-pull", app.mtpDevice, app.mtpStorageId(), cache, "copy", app.mtpRelOf(item.name)], item.name, 1, cache);
+    }
+    function mtpOpenSelected() {
+        var items = app.mtpSelectedItems();
+        if (items.length === 1) app.mtpOpenItem(items[0]);
+    }
+    function mtpMove(delta, extend) {
+        var names = app.mtpRowNames;
+        if (!names || names.length === 0) return;
+        var cur = -1;
+        var last = app.mtpSelected.length > 0 ? app.mtpSelected[app.mtpSelected.length - 1] : "";
+        if (app.mtpAnchor !== "" && app.mtpSelected.indexOf(app.mtpAnchor) >= 0 && !extend) last = app.mtpAnchor;
+        cur = names.indexOf(last);
+        var next = cur < 0 ? (delta > 0 ? 0 : names.length - 1) : Math.max(0, Math.min(names.length - 1, cur + delta));
+        if (extend && app.mtpAnchor !== "" && names.indexOf(app.mtpAnchor) >= 0) {
+            var a = names.indexOf(app.mtpAnchor);
+            app.mtpSelected = names.slice(Math.min(a, next), Math.max(a, next) + 1);
+        } else {
+            app.mtpAnchor = names[next];
+            app.mtpSelected = [names[next]];
+        }
+    }
+    property string mtpAnchor: ""
+
+    function startMtpRename() {
+        var items = app.mtpSelectedItems();
+        if (items.length !== 1) return;
+        app.renameIsMtp = true;
+        app.renameTargetItem = { name: items[0].name, path: app.mtpRelOf(items[0].name), is_dir: items[0].is_folder };
+        app.showRenameModal = true;
+        renameModal.open({ name: items[0].name, is_dir: items[0].is_folder });
+    }
+    function mtpNewFolder() {
+        if (app.mtpBusy()) return;
+        if (app.mtpStack.length === 0) {
+            app.notify(app.isPt ? "Abra uma pasta do celular para criar a nova pasta." : "Open a phone folder to create the new folder.");
+            return;
+        }
+        var parent = app.mtpFolderRel() === "" ? "/" : app.mtpFolderRel();
+        mtpMkdirProc.command = [app.backendBin, "--mtp-mkdir", app.mtpDevice, app.mtpStorageId(), parent, app.isPt ? "Nova pasta" : "New Folder"];
+        mtpMkdirProc.running = true;
+    }
+    Process {
+        id: mtpMkdirProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (!data.ok) { app.errorMessage = data.error || ""; return; }
+                    // Depois de recarregar a pasta, seleciona a nova e já abre o renomear (como no local)
+                    app.mtpPendingRename = data.name;
+                    app.loadMtpLevel(true);
+                } catch (e) {
+                    app.errorMessage = app.isPt ? "Resposta inválida do aparelho." : "Invalid response from the device.";
+                }
+            }
+        }
+    }
+    Process {
+        id: mtpRenameProc
+        property string newName: ""
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (!data.ok) { app.errorMessage = data.error || ""; return; }
+                    app.mtpSelected = [data.name];
+                    app.loadMtpLevel(true);
+                } catch (e) {
+                    app.errorMessage = app.isPt ? "Resposta inválida do aparelho." : "Invalid response from the device.";
+                }
+            }
+        }
+    }
+    function closeMtp() {
+        if (mtpBrowseProc.running) mtpBrowseProc.running = false;
+        app.mtpStack = [];
+        app.viewMode = "list";
+    }
     property string cloudBusy: ""
     property string cloudUnmounting: ""
     function refreshCloud() { cloudProc.running = true; }
@@ -773,6 +1232,7 @@ Rectangle {
     }
 
     function createNewFolder() {
+        if (app.mtpActive) { app.mtpNewFolder(); return; }
         var targetDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
         var folderName = app.isPt ? "Nova pasta" : "New Folder";
         newFolderProc.command = [app.backendBin, "--new-folder", targetDir, folderName];
@@ -916,6 +1376,7 @@ Rectangle {
     }
 
     function selectAll() {
+        if (app.mtpActive) { app.mtpSelectAll(); return; }
         var pane = (app.isSplit && app.activePane === "right") ? "right" : "left";
         var list = app.activeEntries();
         if (!list || list.length === 0) return;
@@ -928,16 +1389,20 @@ Rectangle {
 
     // ── Área de transferência ────────────────────────────────────────────
     function copyItem(item) {
+        if (item === null && app.mtpActive) { app.mtpCopy(false); return; }
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
+        app.mtpClip = null;
         app.clipboardPaths = targets.map(function(t) { return t.path; });
         app.clipboardAction = "copy";
         Quickshell.clipboardText = app.clipboardPaths.map(function(p) { return KappaSafe.fileUrl(p); }).join("\n");
     }
 
     function cutItem(item) {
+        if (item === null && app.mtpActive) { app.mtpCopy(true); return; }
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
+        app.mtpClip = null;
         app.clipboardPaths = targets.map(function(t) { return t.path; });
         app.clipboardAction = "cut";
         Quickshell.clipboardText = app.clipboardPaths.map(function(p) { return KappaSafe.fileUrl(p); }).join("\n");
@@ -950,7 +1415,13 @@ Rectangle {
     }
 
     function pasteItem() {
+        if (app.mtpActive) { app.mtpPaste(); return; }
         var targetDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
+        if (app.mtpClip) {
+            if (app.transferState === "running" || app.transferState === "paused") return;
+            app.mtpPasteToLocal(targetDir);
+            return;
+        }
         var sources = app.clipboardSources();
         if (sources.length === 0) return;
         if (app.transferState === "running" || app.transferState === "paused") return;
@@ -984,6 +1455,12 @@ Rectangle {
     }
 
     function refreshPanes() {
+        // Com o celular aberto, loadFolder tiraria a tela do MTP: recarrega só o celular (e o painel local do split)
+        if (app.viewMode === "mtp") {
+            app.loadMtpLevel(true);
+            if (app.isSplit) app.loadRightFolder(app.rightPath);
+            return;
+        }
         app.loadFolder(app.currentPath);
         if (app.isSplit) app.loadRightFolder(app.rightPath);
     }
@@ -1061,13 +1538,25 @@ Rectangle {
             app.transferDest = "";
             app.transferSkipped = ev.skipped || 0;
             app.pendingSelectPaths = ev.paths || [];
+            if (app.mtpOpenPending) {
+                app.mtpOpenPending = false;
+                var opened = (ev.paths || [])[0];
+                app.pendingSelectPaths = [];
+                if (opened) {
+                    app.pendingOpenPath = opened;
+                    openProc.command = [app.backendBin, "--open", opened];
+                    openProc.running = true;
+                }
+            }
             if (app.transferMode === "move") {
                 app.clipboardPaths = [];
                 app.clipboardAction = "";
+                app.mtpClip = null;
             }
             transferHideTimer.restart();
         } else if (ev.event === "error") {
             app.transferState = "error";
+            app.mtpOpenPending = false;
             app.errorMessage = ev.error || "";
         }
     }
@@ -1078,6 +1567,7 @@ Rectangle {
             return;
         }
         app.transferCancelled = true;
+        app.mtpOpenPending = false;
         var partial = app.transferDest;
         if (app.transferState === "paused") transferProc.signal(18);
         transferProc.running = false;
@@ -1099,7 +1589,7 @@ Rectangle {
     }
 
     function loadFolder(path) {
-        if (app.viewMode === "kde") app.viewMode = "list";
+        if (app.dedicatedView) app.viewMode = "list";
         app.resetSearch("left");
         if (listProc.running) {
             listProc.running = false;
@@ -1126,6 +1616,7 @@ Rectangle {
     }
 
     function navigateUp() {
+        if (app.mtpActive) { app.mtpUp(); return; }
         var p = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
         var parts = p.split("/").filter(function(s) { return s.length > 0; });
         if (parts.length > 0) {
@@ -1140,6 +1631,8 @@ Rectangle {
     }
 
     function startRename(item) {
+        if (item === null && app.mtpActive) { app.startMtpRename(); return; }
+        app.renameIsMtp = false;
         if (!item) {
             item = (app.isSplit && app.activePane === "right") ? app.rightSelectedItem : app.selectedItem;
         }
@@ -1150,6 +1643,18 @@ Rectangle {
     }
 
     function submitRename(newName) {
+        if (app.renameIsMtp) {
+            var t = app.renameTargetItem;
+            app.renameIsMtp = false;
+            app.showRenameModal = false;
+            app.renameTargetItem = null;
+            app.forceActiveFocus();
+            if (t && newName && newName.trim() !== "" && newName.trim() !== t.name) {
+                mtpRenameProc.command = [app.backendBin, "--mtp-rename", app.mtpDevice, app.mtpStorageId(), t.path, newName.trim()];
+                mtpRenameProc.running = true;
+            }
+            return;
+        }
         if (!app.renameTargetItem || !newName || newName.trim() === "" || newName === app.renameTargetItem.name) {
             app.showRenameModal = false;
             app.renameTargetItem = null;
@@ -1199,6 +1704,8 @@ Rectangle {
             app.activeSearchQuery = q;
             app.isSearching = q !== "";
             if (q === "") app.activeCategoryFilter = "all";
+            // Visão MTP: o filtro é feito na própria lista do celular (MtpBrowser), sem busca no disco local
+            if (app.viewMode === "mtp") return;
         }
 
         if (q !== "" && (right ? app.rightSearchScope : app.searchScope) === "all") {
@@ -1227,7 +1734,7 @@ Rectangle {
 
     function setViewMode(pane, mode) {
         if (pane === "right") app.rightViewMode = mode;
-        else if (app.viewMode !== "kde") app.viewMode = mode;
+        else if (!app.dedicatedView) app.viewMode = mode;
     }
 
     function setSortField(pane, field) {
@@ -1641,6 +2148,7 @@ Rectangle {
         // --- TECLAS FUNCIONAIS E DE NAVEGAÇÃO ---
         // F2: Renomear
         if (event.key === Qt.Key_F2) {
+            if (app.mtpActive) { app.startMtpRename(); event.accepted = true; return; }
             var itemToRename = (app.isSplit && app.activePane === "right") ? app.rightSelectedItem : app.selectedItem;
             app.startRename(itemToRename);
             event.accepted = true;
@@ -1663,6 +2171,11 @@ Rectangle {
 
         // Delete: confirmar e mover para lixeira (Shift+Delete: exclusão permanente)
         if (event.key === Qt.Key_Delete) {
+            if (app.mtpActive && app.mtpSelected.length > 0) {
+                app.requestMtpDelete();
+                event.accepted = true;
+                return;
+            }
             if (app.selectedItems().length > 0) {
                 app.requestDelete(null, isShift);
                 event.accepted = true;
@@ -1701,6 +2214,19 @@ Rectangle {
                 event.accepted = true;
                 return;
             }
+        }
+
+        // Celular: Enter abre, setas e Home/End navegam pela lista mostrada
+        if (app.mtpActive) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { app.mtpOpenSelected(); event.accepted = true; return; }
+            var mtpGridMode = app.mtpGrid;
+            var cols = Math.max(1, Math.floor(((app.isSplit ? splitFileListA.width : fileList.width) - 48) / 184));
+            if (event.key === Qt.Key_Down) { app.mtpMove(mtpGridMode ? cols : 1, isShift); event.accepted = true; return; }
+            if (event.key === Qt.Key_Up) { app.mtpMove(mtpGridMode ? -cols : -1, isShift); event.accepted = true; return; }
+            if (mtpGridMode && event.key === Qt.Key_Right) { app.mtpMove(1, isShift); event.accepted = true; return; }
+            if (mtpGridMode && event.key === Qt.Key_Left) { app.mtpMove(-1, isShift); event.accepted = true; return; }
+            if (event.key === Qt.Key_Home) { app.mtpMove(-100000, isShift); event.accepted = true; return; }
+            if (event.key === Qt.Key_End) { app.mtpMove(100000, isShift); event.accepted = true; return; }
         }
 
         // Return / Enter: Abrir item selecionado
@@ -1987,7 +2513,35 @@ Rectangle {
         return false;
     }
 
+    // Exclusão no celular: sempre permanente, com o mesmo modal de confirmação
+    property bool deleteIsMtp: false
+    function requestMtpDelete() {
+        var items = app.mtpSelectedItems();
+        if (items.length === 0 || app.mtpBusy()) return;
+        var targets = items.map(function(it) { return { name: it.name, path: app.mtpRelOf(it.name), is_dir: it.is_folder, size_bytes: it.size || 0 }; });
+        app.deleteIsMtp = true;
+        app.showDeleteModal = true;
+        deleteModal.open(targets, true, false);
+    }
+
+    Process {
+        id: mtpDeleteProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (!data.ok) app.errorMessage = data.error || "";
+                } catch (e) {
+                    app.errorMessage = app.isPt ? "Resposta inválida do aparelho." : "Invalid response from the device.";
+                }
+                app.mtpSelected = [];
+                app.loadMtpLevel(true);
+            }
+        }
+    }
+
     function requestDelete(item, permanent) {
+        app.deleteIsMtp = false;
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
         var cloud = false;
@@ -1997,6 +2551,18 @@ Rectangle {
     }
 
     function confirmDelete() {
+        if (app.deleteIsMtp) {
+            var rels = deleteModal.targets.map(function(t) { return t.path; });
+            app.deleteIsMtp = false;
+            deleteModal.close();
+            app.showDeleteModal = false;
+            app.forceActiveFocus();
+            if (rels.length > 0 && !mtpDeleteProc.running) {
+                mtpDeleteProc.command = [app.backendBin, "--mtp-delete", app.mtpDevice, app.mtpStorageId()].concat(rels);
+                mtpDeleteProc.running = true;
+            }
+            return;
+        }
         var paths = [];
         for (var i = 0; i < deleteModal.targets.length; i++) paths.push(deleteModal.targets[i].path);
         app.deleteQueuePermanent = deleteModal.permanent;
@@ -2008,6 +2574,7 @@ Rectangle {
     }
 
     function cancelDelete() {
+        app.deleteIsMtp = false;
         deleteModal.close();
         app.showDeleteModal = false;
         app.forceActiveFocus();
@@ -2144,6 +2711,7 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        app.refreshMtp();
         app.forceActiveFocus();
         placesProc.running = true;
         app.refreshCloud();
@@ -2233,7 +2801,9 @@ Rectangle {
             // Sidebar / Rail lateral com espaçamento exato do Figcraft
             Sidebar {
                 Layout.fillHeight: true
-                currentPath: app.currentPath
+                // Na visão MTP nenhum lugar local fica marcado: só o celular aberto
+                currentPath: app.viewMode === "mtp" ? "" : app.currentPath
+                activeMtpId: app.viewMode === "mtp" ? app.mtpDevice : ""
                 placesList: app.placesList
                 cloudList: app.cloudList
                 cloudBusy: app.cloudBusy
@@ -2252,6 +2822,8 @@ Rectangle {
                 onDropRequested: function(paths, destDir) { app.requestDrop(paths, destDir); }
                 onUnpinRequested: function(p) { app.unpinPlace(p); }
                 devicesList: app.devicesList
+                mtpList: app.mtpList
+                onMtpClicked: function(dev) { app.mtpClicked(dev); }
                 onNavigateRequested: function(p) {
                     if (app.isSplit && app.activePane === "right") {
                         app.loadRightFolder(p);
@@ -2305,20 +2877,23 @@ Rectangle {
                 Toolbar {
                     id: toolbar
                     Layout.fillWidth: true
-                    Layout.preferredHeight: (!app.isSplit && app.viewMode !== "kde") ? 52 : 0
-                    visible: !app.isSplit && app.viewMode !== "kde"
+                    Layout.preferredHeight: (!app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")) ? 52 : 0
+                    visible: !app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")
                     currentPath: app.currentPath
-                    viewMode: app.viewMode === "kde" ? "list" : app.viewMode
+                    customCrumbs: app.viewMode === "mtp" ? app.mtpToolbarCrumbs() : null
+                    viewMode: app.viewMode === "mtp" ? (app.mtpGrid ? "grid" : "list") : (app.viewMode === "kde" ? "list" : app.viewMode)
                     isSplit: app.isSplit
                     showDetails: app.showDetails
                     sortField: app.sortField
                     sortDirection: app.sortDirection
                     groupByType: app.groupByType
                     onNavigateRequested: function(p) {
-                        app.loadFolder(p);
+                        if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
+                        else app.loadFolder(p);
                     }
                     onViewModeRequested: function(mode) {
-                        app.setViewMode("left", mode);
+                        if (app.viewMode === "mtp") app.mtpGrid = (mode === "grid");
+                        else app.setViewMode("left", mode);
                     }
                     onSortMenuRequested: function(x, y) {
                         app.openSortMenu("left", x, y);
@@ -2337,7 +2912,7 @@ Rectangle {
                     visible: !app.isSplit && app.isSearching
                     activeCategory: app.activeCategoryFilter
                     searchScope: app.searchScope
-                    counts: app.categoryCounts
+                    counts: app.viewMode === "mtp" ? app.mtpCounts() : app.categoryCounts
                     onCategoryChanged: function(cat) {
                         app.setCategoryFilter("left", cat);
                     }
@@ -2370,6 +2945,43 @@ Rectangle {
                     }
                 }
 
+                // Navegação de celular MTP (somente leitura)
+                MtpBrowser {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: !app.isSplit && app.viewMode === "mtp"
+                    items: app.mtpBrowseItems
+                    status: app.mtpStatus
+                    gridMode: app.mtpGrid
+                    sortField: app.sortField
+                    sortDirection: app.sortDirection
+                    nameMatcher: app.makeNameMatcher(app.activeSearchQuery)
+                    category: app.activeCategoryFilter
+                    categoryOf: app.mtpCategory
+                    selectedNames: app.mtpSelected
+                    deviceTitle: app.mtpDeviceName
+                    deviceMeta: app.mtpMetaText()
+                    connected: app.mtpConnected
+                    onRefreshRequested: app.loadMtpLevel()
+                    onQuickOpenRequested: function(storage, names) { app.activePane = "left"; app.mtpQuickOpen(storage, names); }
+                    canPaste: app.mtpClip !== null || app.clipboardPaths.length > 0
+                    canSendToPane: app.isSplit
+                    onSelectionRequested: function(names) { app.activePane = "left"; app.mtpSelected = names; if (names.length === 1) app.mtpAnchor = names[0]; }
+                    onCopyRequested: app.mtpCopy(false)
+                    onCutRequested: app.mtpCopy(true)
+                    onPasteRequested: app.mtpPaste()
+                    onSendToPaneRequested: function(mode) { app.mtpToOtherPane(mode); }
+                    onDeleteRequested: app.requestMtpDelete()
+                    onRenameRequested: app.startMtpRename()
+                    onNewFolderRequested: app.mtpNewFolder()
+                    onOpenSelectedRequested: app.mtpOpenSelected()
+                    onRowsReported: function(names) { app.mtpRowNames = names; }
+                    onSortHeaderClicked: function(field) { app.sortByHeader("left", field); }
+                    systemRadius: app.systemRadius
+                    isPt: app.isPt
+                    onOpenItem: function(item) { app.mtpOpenItem(item); }
+                }
+
                 // Viewport de Arquivos em Modo Normal (Aba única)
                 FileList {
                     id: fileList
@@ -2377,7 +2989,7 @@ Rectangle {
                     Layout.fillHeight: true
                     folderPath: app.currentPath
                     onDropRequested: function(paths, destDir) { app.requestDrop(paths, destDir); }
-                    visible: !app.isSplit && app.viewMode !== "kde"
+                    visible: !app.isSplit && !app.dedicatedView
                     entries: app.currentEntries
                     selectedItem: app.selectedItem
                     selectedPaths: app.selectedPaths
@@ -2405,7 +3017,7 @@ Rectangle {
                     id: splitContainer
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: app.isSplit && app.viewMode !== "kde"
+                    visible: app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")
 
                     // Painel A (Nó 2575: Pane A)
                     Item {
@@ -2427,14 +3039,17 @@ Rectangle {
                                 isCompact: true
                                 isActivePane: app.activePane === "left"
                                 currentPath: app.currentPath
-                                viewMode: app.viewMode === "kde" ? "list" : app.viewMode
+                                customCrumbs: app.viewMode === "mtp" ? app.mtpToolbarCrumbs() : null
+                                viewMode: app.viewMode === "mtp" ? (app.mtpGrid ? "grid" : "list") : (app.viewMode === "kde" ? "list" : app.viewMode)
                                 onNavigateRequested: function(p) {
                                     app.activePane = "left";
-                                    app.loadFolder(p);
+                                    if (p.indexOf("mtp:") === 0) app.mtpTo(parseInt(p.substring(4)));
+                                    else app.loadFolder(p);
                                 }
                                 onViewModeRequested: function(mode) {
                                     app.activePane = "left";
-                                    app.setViewMode("left", mode);
+                                    if (app.viewMode === "mtp") app.mtpGrid = (mode === "grid");
+                                    else app.setViewMode("left", mode);
                                 }
                             }
 
@@ -2443,7 +3058,7 @@ Rectangle {
                                 id: paneASearch
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 40
-                                folderName: app.currentFolderName
+                                folderName: app.viewMode === "mtp" ? (app.mtpStack.length > 0 ? app.mtpStack[app.mtpStack.length - 1].name : app.mtpDeviceName) : app.currentFolderName
                                 sortField: app.sortField
                                 sortDirection: app.sortDirection
                                 onSearchRequested: function(query) {
@@ -2473,7 +3088,7 @@ Rectangle {
                                 visible: app.isSearching
                                 activeCategory: app.activeCategoryFilter
                                 searchScope: app.searchScope
-                                counts: app.categoryCounts
+                                counts: app.viewMode === "mtp" ? app.mtpCounts() : app.categoryCounts
                                 onCategoryChanged: function(cat) {
                                     app.activePane = "left";
                                     app.setCategoryFilter("left", cat);
@@ -2484,9 +3099,47 @@ Rectangle {
                                 }
                             }
 
+                            // Celular MTP no Painel A (o Painel B continua local)
+                            MtpBrowser {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                visible: app.viewMode === "mtp"
+                                items: app.mtpBrowseItems
+                                status: app.mtpStatus
+                                gridMode: app.mtpGrid
+                                sortField: app.sortField
+                                sortDirection: app.sortDirection
+                                nameMatcher: app.makeNameMatcher(app.activeSearchQuery)
+                                category: app.activeCategoryFilter
+                                categoryOf: app.mtpCategory
+                                selectedNames: app.mtpSelected
+                                deviceTitle: app.mtpDeviceName
+                                deviceMeta: app.mtpMetaText()
+                                connected: app.mtpConnected
+                                onRefreshRequested: app.loadMtpLevel()
+                                onQuickOpenRequested: function(storage, names) { app.activePane = "left"; app.mtpQuickOpen(storage, names); }
+                                canPaste: app.mtpClip !== null || app.clipboardPaths.length > 0
+                                canSendToPane: app.isSplit
+                                onSelectionRequested: function(names) { app.activePane = "left"; app.mtpSelected = names; if (names.length === 1) app.mtpAnchor = names[0]; }
+                                onCopyRequested: app.mtpCopy(false)
+                                onCutRequested: app.mtpCopy(true)
+                                onPasteRequested: app.mtpPaste()
+                                onSendToPaneRequested: function(mode) { app.mtpToOtherPane(mode); }
+                                onDeleteRequested: app.requestMtpDelete()
+                                onRenameRequested: app.startMtpRename()
+                                onNewFolderRequested: app.mtpNewFolder()
+                                onOpenSelectedRequested: app.mtpOpenSelected()
+                                onRowsReported: function(names) { app.mtpRowNames = names; }
+                                systemRadius: app.systemRadius
+                                isPt: app.isPt
+                                onOpenItem: function(item) { app.activePane = "left"; app.mtpOpenItem(item); }
+                                onSortHeaderClicked: function(field) { app.activePane = "left"; app.sortByHeader("left", field); }
+                            }
+
                             // Lista de arquivos do Painel A (Nó 2509)
                             FileList {
                                 id: splitFileListA
+                                visible: app.viewMode !== "mtp"
                                 showWatermark: false
                                 folderPath: app.currentPath
                                 onDropRequested: function(paths, destDir) { app.requestDrop(paths, destDir); }

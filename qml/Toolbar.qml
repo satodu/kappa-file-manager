@@ -41,7 +41,11 @@ Rectangle {
     signal viewModeRequested(string mode)
 
     // Níveis do caminho atual (cada um clicável); os que não cabem na largura viram o menu "…"
+    // Níveis fornecidos por fora (visão MTP): [{label, path}]. Nulo = níveis do caminho local.
+    property var customCrumbs: null
+
     readonly property var crumbs: {
+        if (root.customCrumbs) return root.customCrumbs;
         var p = root.currentPath;
         if (!p || p === "/") return [{ label: "/", path: "/" }];
         var parts = p.split("/").filter(function(s) { return s.length > 0; });
@@ -93,6 +97,7 @@ Rectangle {
     readonly property string backendBin: (typeof app !== "undefined" && app) ? app.backendBin : ""
 
     function startEdit() {
+        if (root.customCrumbs) return; // caminho do celular não é editável
         pathInput.text = root.currentPath === "/" ? "/" : root.currentPath + "/";
         root.pathError = "";
         root.suggestions = [];

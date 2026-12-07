@@ -213,6 +213,15 @@ kappa-file-manager/
    - O QML importa `"Kappa/Ui/Singletons"` (`qml/Kappa/Ui/Singletons/`: `Tokens.qml`, `I18n.qml`), nunca `Ryoku.Ui.Singletons` direto. Os singletons usam paleta/fontes próprias (claro/escuro pelo sistema, idioma por `Qt.locale()`) e, se o módulo do Ryoku existir, uma ponte opcional (`Qt.createQmlObject` em try/catch) passa a seguir o tema dele. `ryoku-desktop` é só `optdepends`. Novas propriedades de `Tokens` precisam entrar na ponte e no fallback.
    - Busca: `NameMatcher` (`search.rs`) e `App.makeNameMatcher` têm a mesma regra: `re:<regex>` (sem diferenciar maiúsculas), `*`/`?` = glob do nome inteiro, senão trecho. Padrão inválido não casa nada. O crate `regex` é linear (sem backtracking); mantenha o `size_limit`. Mudou numa ponta, mude na outra.
 
+25. **Celulares Android via MTP (1.1.x):**
+   - `src/ops/mtp.rs` (FFI da `libmtp`: lista, navegação, trava de sessão, `--mtp-json`, `--mtp-ping`, `--mtp-browse`) e `src/ops/mtp_xfer.rs` (`--mtp-pull`, `--mtp-push`, `--mtp-relocate`, `--mtp-delete`, `--mtp-rename`, `--mtp-mkdir`, `--mtp-clean`; mesmos eventos JSON do `--transfer`). `libmtp` é `depends` do pacote.
+   - **Caminhos no celular são NOMES a partir da raiz do storage** (ids do Android só valem numa sessão). Todo segmento passa por `valid_folder_name` (sem `/`, controle, `.`/`..`); a listagem esconde nomes que falham. **Nunca** passe id de objeto entre processos nem junte nome sem validar.
+   - O libmtp escreve no stdout: toda função que abre o aparelho usa `StdoutToStderr`, e os eventos saem pelo fd original (`OUT_FD`). Um processo por vez fala com o aparelho (`lock_session`); `--mtp-json` não espera a trava. A detecção periódica é só `--mtp-ping` (sem sessão).
+   - Mover só apaga a origem depois de conferir o tamanho; cancelar (SIGTERM) aborta pelo callback e remove o parcial; exclusão no celular é sempre permanente com modal; abrir arquivo baixa para `$XDG_RUNTIME_DIR/kappa/mtp-open` (`0700`) e segue pelo `--open` normal. Qualquer ajuste exige teste em `mtp.rs`/`mtp_xfer.rs` e atualização de `SECURITY.md`.
+   - QML: `MtpBrowser.qml` (lista/grade/cartões de storage, seleção, menu), estado `mtp*` em `App.qml` (`mtpActive`, `mtpClip`, `mtpPaste`, `mtpOpenItem`, `startMtpRename`, `mtpNewFolder`). No split o celular só ocupa o Painel A. Tipos por extensão vêm de `qml/KindTable.js`, espelho de `FileKind::from_extension` (teste confere).
+
+26. **Extração de `.7z`:** `extract_7z` em `archive.rs` reaproveita o `Extractor` (mesmas defesas do zip). Decoder puro-Rust `sevenz-rust2` (sem `7z` externo), memória limitada a 512 MiB, senha recusada. `.rar`/`.tar.xz`/`.zst` são só reconhecidos, não extraídos.
+
 ---
 
 ## 🛠️ 4. Comandos e Verificações de Qualidade

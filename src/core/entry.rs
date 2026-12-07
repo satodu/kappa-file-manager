@@ -23,6 +23,13 @@ impl FileKind {
             return FileKind::Folder;
         }
 
+        // A extensão manda: o mime_guess confunde várias (ex.: .ts vira vídeo MPEG-TS). Só sem extensão conhecida vale o mime.
+        if let Some(ext) = path.extension().and_then(|s| s.to_str()).map(|s| s.to_lowercase()) {
+            if let Some(kind) = Self::from_extension(&ext) {
+                return kind;
+            }
+        }
+
         if mime.starts_with("image/") {
             return FileKind::Image;
         }
@@ -33,28 +40,27 @@ impl FileKind {
             return FileKind::Video;
         }
 
-        // Extensões de código / scripts
-        if let Some(ext) = path.extension().and_then(|s| s.to_str()).map(|s| s.to_lowercase()) {
-            match ext.as_str() {
-                "rs" | "qml" | "js" | "mjs" | "ts" | "py" | "c" | "cpp" | "h" | "hpp" | "sh" | "bash"
-                | "zsh" | "fish" | "json" | "toml" | "yaml" | "yml" | "html" | "css" | "scss" => {
-                    return FileKind::Code;
-                }
-                "zip" | "tar" | "gz" | "xz" | "bz2" | "7z" | "rar" | "zst" | "figcraft" => {
-                    return FileKind::Archive;
-                }
-                "pdf" | "md" | "txt" | "doc" | "docx" | "odt" | "rtf" => {
-                    return FileKind::Document;
-                }
-                _ => {}
-            }
-        }
-
         if mime.starts_with("text/") {
             return FileKind::Document;
         }
 
         FileKind::Other
+    }
+
+    /// Tipo pela extensão (minúscula, sem ponto). A mesma tabela é espelhada em `qml/KindTable.js`.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        Some(match ext {
+            "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "heic" | "heif" | "avif" | "ico" | "tif" | "tiff" | "jxl" | "psd" | "xcf" | "raw" | "cr2" | "nef" | "arw" | "dng" => FileKind::Image,
+            "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma" | "aif" | "aiff" | "mid" | "midi" | "ape" | "wv" => FileKind::Audio,
+            "mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "3gp" | "wmv" | "flv" | "mpg" | "mpeg" | "ogv" | "mts" | "m2ts" | "vob" => FileKind::Video,
+            "rs" | "qml" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "py" | "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "sh" | "bash" | "zsh" | "fish"
+            | "json" | "jsonc" | "toml" | "yaml" | "yml" | "html" | "htm" | "css" | "scss" | "sass" | "less" | "java" | "kt" | "kts" | "go" | "rb" | "php" | "sql" | "xml"
+            | "lua" | "cs" | "swift" | "dart" | "vue" | "svelte" | "ini" | "conf" | "cfg" | "gradle" | "cmake" | "mk" | "nix" | "pl" | "r" | "hs" | "ex" | "exs" | "zig"
+            | "asm" | "ipynb" => FileKind::Code,
+            "zip" | "tar" | "gz" | "tgz" | "xz" | "txz" | "bz2" | "tbz2" | "7z" | "rar" | "zst" | "lz4" | "lzma" | "cab" | "iso" | "deb" | "rpm" | "apk" | "jar" | "figcraft" => FileKind::Archive,
+            "pdf" | "md" | "txt" | "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "csv" | "tsv" | "ppt" | "pptx" | "odp" | "epub" | "mobi" | "djvu" | "log" | "tex" => FileKind::Document,
+            _ => return None,
+        })
     }
 
     pub fn icon_name(&self) -> &'static str {
@@ -242,6 +248,26 @@ pub fn format_date(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extension_table_is_extension_first_and_matches_qml() {
+        assert_eq!(FileKind::from_mime_and_path("video/mp2t", Path::new("app.ts"), false), FileKind::Code, ".ts é TypeScript, não vídeo");
+        assert_eq!(FileKind::from_mime_and_path("application/x-7z-compressed", Path::new("a.7z"), false), FileKind::Archive);
+        assert_eq!(FileKind::from_mime_and_path("application/octet-stream", Path::new("a.xlsx"), false), FileKind::Document);
+        assert_eq!(FileKind::from_mime_and_path("application/octet-stream", Path::new("rom.gbc"), false), FileKind::Other);
+        assert_eq!(FileKind::from_mime_and_path("image/png", Path::new("semext"), false), FileKind::Image);
+
+        // A tabela do QML (usada no celular) tem de listar exatamente as mesmas extensões
+        let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/qml/KindTable.js")).unwrap();
+        for (var, kind) in [("IMAGE", FileKind::Image), ("AUDIO", FileKind::Audio), ("VIDEO", FileKind::Video), ("CODE", FileKind::Code), ("ARCHIVE", FileKind::Archive), ("DOC", FileKind::Document)] {
+            let line = js.lines().find(|l| l.starts_with(&format!("var {var} = "))).unwrap();
+            let exts: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            assert!(!exts.is_empty());
+            for e in &exts {
+                assert_eq!(FileKind::from_extension(e), Some(kind), "{e} diverge entre Rust e QML");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
