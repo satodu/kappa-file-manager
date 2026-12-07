@@ -20,7 +20,7 @@ trap 'rm -rf "$AUR_DIR"' EXIT
 echo "== testes"
 cargo test --quiet
 cargo build --release --quiet
-qmllint qml/*.qml >/dev/null
+if qmllint qml/*.qml 2>&1 | grep -qi "^error"; then echo "qmllint com erro" >&2; exit 1; fi
 
 echo "== versão $OLD -> $VER"
 sed -i "0,/^version = \"$OLD\"/s//version = \"$VER\"/" Cargo.toml
