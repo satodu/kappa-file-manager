@@ -1588,7 +1588,31 @@ Rectangle {
         }
     }
 
-    function loadFolder(path) {
+    // Histórico de navegação (só em memória, por painel) para o botão Voltar
+    property var backStack: []
+    property var rightBackStack: []
+    function pushHistory(right, from, to) {
+        if (!from || from === to) return;
+        var st = (right ? app.rightBackStack : app.backStack).slice();
+        if (st.length > 0 && st[st.length - 1] === from) return;
+        st.push(from);
+        if (st.length > 100) st.shift();
+        if (right) app.rightBackStack = st; else app.backStack = st;
+    }
+    function goBack(right) {
+        var st = (right ? app.rightBackStack : app.backStack).slice();
+        if (st.length === 0) return;
+        var target = st.pop();
+        if (right) app.rightBackStack = st; else app.backStack = st;
+        if (right) app.loadRightFolder(target, true); else app.loadFolder(target, true);
+    }
+    function goBackAnyPane() {
+        if (app.mtpActive) { app.mtpUp(); return; }
+        app.goBack(app.isSplit && app.activePane === "right");
+    }
+
+    function loadFolder(path, fromBack) {
+        if (!fromBack) app.pushHistory(false, app.currentPath, path);
         if (app.dedicatedView) app.viewMode = "list";
         app.resetSearch("left");
         if (listProc.running) {
@@ -1602,7 +1626,8 @@ Rectangle {
         listProc.running = true;
     }
 
-    function loadRightFolder(path) {
+    function loadRightFolder(path, fromBack) {
+        if (!fromBack) app.pushHistory(true, app.rightPath, path);
         app.resetSearch("right");
         if (rightListProc.running) {
             rightListProc.running = false;
@@ -2122,6 +2147,12 @@ Rectangle {
 
         // --- ATALHOS COM ALT ---
         if (isAlt && !isCtrl) {
+            // Alt+Left: Voltar no histórico
+            if (event.key === Qt.Key_Left) {
+                app.goBackAnyPane();
+                event.accepted = true;
+                return;
+            }
             // Alt+Up: Subir nível de pasta
             if (event.key === Qt.Key_Up) {
                 app.navigateUp();
@@ -2441,6 +2472,7 @@ Rectangle {
         app.tabs = newTabs;
         app.activeTabIndex = newTabs.length - 1;
         loadFolder(path);
+        app.backStack = [];
     }
 
     function closeTab(index) {
@@ -2451,6 +2483,7 @@ Rectangle {
         var newIndex = Math.min(app.activeTabIndex, newTabs.length - 1);
         app.activeTabIndex = newIndex;
         loadFolder(newTabs[newIndex].path);
+        app.backStack = [];
     }
 
     function openTerminalAt(path) {
@@ -2860,6 +2893,7 @@ Rectangle {
                     onTabSelected: function(idx, p) {
                         app.activeTabIndex = idx;
                         app.loadFolder(p);
+                        app.backStack = [];
                     }
                     onTabClosed: function(idx) {
                         app.closeTab(idx);
@@ -2880,6 +2914,8 @@ Rectangle {
                     Layout.preferredHeight: (!app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")) ? 52 : 0
                     visible: !app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")
                     currentPath: app.currentPath
+                    canGoBack: app.backStack.length > 0
+                    onBackRequested: app.goBack(false)
                     customCrumbs: app.viewMode === "mtp" ? app.mtpToolbarCrumbs() : null
                     viewMode: app.viewMode === "mtp" ? (app.mtpGrid ? "grid" : "list") : (app.viewMode === "kde" ? "list" : app.viewMode)
                     isSplit: app.isSplit
@@ -3040,6 +3076,8 @@ Rectangle {
                                 isCompact: true
                                 isActivePane: app.activePane === "left"
                                 currentPath: app.currentPath
+                                canGoBack: app.backStack.length > 0
+                                onBackRequested: { app.activePane = "left"; app.goBack(false); }
                                 customCrumbs: app.viewMode === "mtp" ? app.mtpToolbarCrumbs() : null
                                 viewMode: app.viewMode === "mtp" ? (app.mtpGrid ? "grid" : "list") : (app.viewMode === "kde" ? "list" : app.viewMode)
                                 onNavigateRequested: function(p) {
@@ -3262,6 +3300,8 @@ Rectangle {
                                 isCompact: true
                                 isActivePane: app.activePane === "right"
                                 currentPath: app.rightPath
+                                canGoBack: app.rightBackStack.length > 0
+                                onBackRequested: { app.activePane = "right"; app.goBack(true); }
                                 showCloseSplit: true
                                 onCloseSplitRequested: {
                                     app.toggleSplit();

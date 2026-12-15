@@ -32,6 +32,8 @@ Rectangle {
         return fieldName + " " + arrow;
     }
 
+    property bool canGoBack: false
+    signal backRequested()
     signal navigateRequested(string path)
     signal toggleSplitRequested()
     signal toggleDetailsRequested()
@@ -196,6 +198,37 @@ Rectangle {
         spacing: 12
 
         // Botões de navegação Voltar / Subir pasta
+        Rectangle {
+            implicitWidth: 28
+            implicitHeight: 28
+            radius: root.effectiveRadius
+            opacity: root.canGoBack ? 1 : 0.35
+            color: (backMouse.containsMouse && root.canGoBack) ? KappaTheme.tint10 : "transparent"
+            border.width: 1
+            border.color: KappaTheme.line
+
+            Text {
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: "󰁍"
+                font.family: Tokens.mono
+                font.pixelSize: 14
+                color: KappaTheme.inkDim
+            }
+
+            MouseArea {
+                id: backMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: root.canGoBack
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    root.backRequested();
+                    if (typeof app !== "undefined" && app) app.forceActiveFocus();
+                }
+            }
+        }
+
         Rectangle {
             implicitWidth: 28
             implicitHeight: 28
