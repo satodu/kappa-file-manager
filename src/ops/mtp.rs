@@ -73,6 +73,45 @@ pub struct FileEntry {
 
 const LIBMTP_ERROR_NONE: c_int = 0;
 const LIBMTP_FILETYPE_FOLDER: c_int = 0;
+/// Bit `DEVICE_FLAG_FORCE_RESET_ON_CLOSE` da libmtp: faz `LIBMTP_Release_Device` chamar
+/// `libusb_reset_device()`, o que derruba a sessão de compartilhamento MTP em celulares Android/HyperOS
+/// a cada comando curto do Kappa.
+const DEVICE_FLAG_FORCE_RESET_ON_CLOSE: u32 = 0x1000_0000;
+
+/// Prefixo de `struct _PTP_USB` (`libusb1-glue.h`, 64-bit) até o `LIBMTP_raw_device_t` embutido em `0x58`.
+/// Validado em tempo de execução pelos campos `(vendor_id, product_id, bus_location, devnum)` antes de tocar `device_flags`.
+#[cfg(target_pointer_width = "64")]
+#[repr(C)]
+struct PtpUsb {
+    _prefix: [u8; 0x58],
+    rawdevice: RawDevice,
+}
+
+/// Desliga `DEVICE_FLAG_FORCE_RESET_ON_CLOSE` em `dev->usbinfo` (a libmtp religa `0x18008106` ao detectar
+/// `"android.com"` durante `LIBMTP_Open_Raw_Device_Uncached`). Só escreve se a assinatura do `RawDevice` bater.
+unsafe fn disarm_reset_on_close_usbinfo(usbinfo: *mut c_void, expected: (u16, u16, u32, u8)) -> bool {
+    #[cfg(target_pointer_width = "64")]
+    {
+        if usbinfo.is_null() {
+            return false;
+        }
+        // SAFETY: `usbinfo` aponta para `PTP_USB` (0x80 bytes) alocado pela libmtp; conferimos os 4 campos antes de alterar
+        let usb = unsafe { &mut *usbinfo.cast::<PtpUsb>() };
+        let actual = (
+            usb.rawdevice.device_entry.vendor_id,
+            usb.rawdevice.device_entry.product_id,
+            usb.rawdevice.bus_location,
+            usb.rawdevice.devnum,
+        );
+        if actual == expected {
+            usb.rawdevice.device_entry.device_flags &= !DEVICE_FLAG_FORCE_RESET_ON_CLOSE;
+            return true;
+        }
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    let _ = (usbinfo, expected);
+    false
+}
 
 /// Callback de progresso da libmtp: devolver diferente de zero cancela a transferência
 pub(super) type ProgressFn = Option<unsafe extern "C" fn(u64, u64, *const c_void) -> c_int>;
@@ -87,9 +126,6 @@ unsafe extern "C" {
     fn LIBMTP_Detect_Raw_Devices(devices: *mut *mut RawDevice, numdevs: *mut c_int) -> c_int;
     fn LIBMTP_Open_Raw_Device_Uncached(raw: *mut RawDevice) -> *mut MtpDevice;
     fn LIBMTP_Release_Device(device: *mut MtpDevice);
-    fn LIBMTP_Get_Friendlyname(device: *mut MtpDevice) -> *mut c_char;
-    fn LIBMTP_Get_Manufacturername(device: *mut MtpDevice) -> *mut c_char;
-    fn LIBMTP_Get_Modelname(device: *mut MtpDevice) -> *mut c_char;
     fn LIBMTP_Get_Storage(device: *mut MtpDevice, sortby: c_int) -> c_int;
     fn LIBMTP_Get_Files_And_Folders(device: *mut MtpDevice, storage_id: u32, parent_id: u32) -> *mut FileEntry;
     fn LIBMTP_destroy_file_t(file: *mut FileEntry);
@@ -107,17 +143,6 @@ unsafe extern "C" {
 }
 
 static INIT: Once = Once::new();
-
-/// Texto devolvido pela libmtp e que pertence ao chamador: copia e libera com `free`
-pub(super) unsafe fn take_string(ptr: *mut c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: string C terminada em NUL alocada com malloc pela libmtp; liberada logo após a cópia
-    let text = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().trim().to_string();
-    unsafe { libc::free(ptr.cast()) };
-    if text.is_empty() { None } else { Some(text) }
-}
 
 /// Copia string que pertence à estrutura da libmtp (não libera)
 pub(super) unsafe fn borrow_string(ptr: *mut c_char) -> String {
@@ -285,18 +310,47 @@ pub fn ping() -> Value {
     json!({ "ok": true, "devices": ids })
 }
 
-/// Lista os celulares MTP ligados. Sem aparelho ou erro da libmtp, devolve lista vazia.
+/// Limpa rótulo USB vindo do sysfs ou da tabela da libmtp (sem caracteres de controle, até 128 chars)
+fn clean_usb_label(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(128).collect())
+    }
+}
+
+/// Lê `(manufacturer, product)` por `(busnum, devnum)` direto do sysfs (`/sys/bus/usb/devices`),
+/// sem abrir sessão MTP nem tocar no endpoint USB do aparelho.
+fn read_sysfs_usb_names(sysfs_root: &std::path::Path) -> std::collections::HashMap<(u32, u8), (Option<String>, Option<String>)> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir(sysfs_root) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Some(bus) = std::fs::read_to_string(dir.join("busnum")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(dev) = std::fs::read_to_string(dir.join("devnum")).ok().and_then(|s| s.trim().parse::<u8>().ok()) else {
+            continue;
+        };
+        let maker = std::fs::read_to_string(dir.join("manufacturer")).ok().and_then(|s| clean_usb_label(&s));
+        let model = std::fs::read_to_string(dir.join("product")).ok().and_then(|s| clean_usb_label(&s));
+        map.insert((bus, dev), (maker, model));
+    }
+    map
+}
+
+/// Lista os celulares MTP ligados sem abrir sessão MTP (evita `libusb_reset_device` em segundo plano e nunca disputa `mtp.lock`).
 pub fn list() -> Value {
     let _redirect = StdoutToStderr::new();
     init_once();
-    // Aparelho em uso por navegação ou cópia: não abre outra sessão, o QML mantém a lista atual
-    let Some(_lock) = lock_session(std::time::Duration::ZERO) else {
-        return json!({ "ok": true, "busy": true, "devices": [] });
-    };
 
     let mut raw_ptr: *mut RawDevice = std::ptr::null_mut();
     let mut count: c_int = 0;
-    // SAFETY: a libmtp preenche o ponteiro e a contagem; o vetor é liberado ao fim
+    // SAFETY: a libmtp preenche o ponteiro e a contagem sem abrir sessão nos aparelhos; o vetor é liberado ao fim
     let status = unsafe { LIBMTP_Detect_Raw_Devices(&mut raw_ptr, &mut count) };
     if status != LIBMTP_ERROR_NONE || raw_ptr.is_null() || count <= 0 {
         if !raw_ptr.is_null() {
@@ -305,33 +359,36 @@ pub fn list() -> Value {
         return devices_value(&[]);
     }
 
+    let sysfs = read_sysfs_usb_names(std::path::Path::new("/sys/bus/usb/devices"));
     let mut found = Vec::new();
     // SAFETY: `count` elementos válidos apontados por `raw_ptr`
-    let raws = unsafe { std::slice::from_raw_parts_mut(raw_ptr, count as usize) };
-    for raw in raws.iter_mut() {
+    let raws = unsafe { std::slice::from_raw_parts(raw_ptr, count as usize) };
+    for raw in raws {
         let (vid, pid) = (raw.device_entry.vendor_id, raw.device_entry.product_id);
-        let id = device_id(raw.bus_location, raw.devnum);
-        // SAFETY: `raw` pertence ao vetor vivo; `dev` é usado só até Release
-        let dev = unsafe { LIBMTP_Open_Raw_Device_Uncached(raw) };
-        if dev.is_null() {
-            // Visto no barramento mas não aberto (sem permissão ou ocupado): mostra pelo id USB
-            found.push((id, None, None, None, vid, pid));
-            continue;
-        }
-        // SAFETY: `dev` válido até Release; strings tratadas por take_string
-        let (friendly, maker, model) = unsafe {
-            let f = take_string(LIBMTP_Get_Friendlyname(dev));
-            let m = take_string(LIBMTP_Get_Manufacturername(dev));
-            let d = take_string(LIBMTP_Get_Modelname(dev));
-            LIBMTP_Release_Device(dev);
-            (f, m, d)
-        };
-        found.push((id, friendly, maker, model, vid, pid));
+        let loc = (raw.bus_location, raw.devnum);
+        let id = device_id(loc.0, loc.1);
+        let (sys_maker, sys_model) = sysfs.get(&loc).cloned().unwrap_or((None, None));
+        // SAFETY: strings estáticas da tabela interna de dispositivos da libmtp (não devem ser liberadas)
+        let fallback_maker = unsafe { clean_usb_label(&borrow_string(raw.device_entry.vendor)) };
+        let fallback_model = unsafe { clean_usb_label(&borrow_string(raw.device_entry.product)) };
+        let maker = sys_maker.or(fallback_maker);
+        let model = sys_model.or(fallback_model);
+        found.push((id, None, maker, model, vid, pid));
     }
 
     // SAFETY: vetor alocado pela própria libmtp com malloc
     unsafe { libc::free(raw_ptr.cast()) };
     devices_value(&found)
+}
+
+/// Escolhe o aparelho `id` na lista detectada. O número do dispositivo muda quando o USB é resetado:
+/// sem acerto exato, segue o único aparelho do mesmo barramento (nunca adivinha entre vários).
+fn pick_device(list: &[(u32, u8)], id: (u32, u8)) -> Option<usize> {
+    if let Some(i) = list.iter().position(|&d| d == id) {
+        return Some(i);
+    }
+    let same_bus: Vec<usize> = (0..list.len()).filter(|&i| list[i].0 == id.0).collect();
+    if same_bus.len() == 1 { Some(same_bus[0]) } else { None }
 }
 
 /// Tentativas de abrir o aparelho quando ele está ocupado (outro programa acabou de soltá-lo)
@@ -361,9 +418,13 @@ pub(super) fn with_device<T>(id: (u32, u8), f: impl FnOnce(*mut MtpDevice) -> T)
 
         // SAFETY: `count` elementos válidos apontados por `raw_ptr`
         let raws = unsafe { std::slice::from_raw_parts_mut(raw_ptr, count as usize) };
-        let outcome = match raws.iter_mut().find(|r| (r.bus_location, r.devnum) == id) {
+        let locs: Vec<(u32, u8)> = raws.iter().map(|r| (r.bus_location, r.devnum)).collect();
+        let pick = pick_device(&locs, id);
+        let outcome = match pick.map(|i| &mut raws[i]) {
             None => Err("device_not_found"),
             Some(raw) => {
+                let sig = (raw.device_entry.vendor_id, raw.device_entry.product_id, raw.bus_location, raw.devnum);
+                raw.device_entry.device_flags &= !DEVICE_FLAG_FORCE_RESET_ON_CLOSE;
                 // SAFETY: `raw` pertence ao vetor vivo
                 let dev = unsafe { LIBMTP_Open_Raw_Device_Uncached(raw) };
                 if dev.is_null() {
@@ -371,8 +432,11 @@ pub(super) fn with_device<T>(id: (u32, u8), f: impl FnOnce(*mut MtpDevice) -> T)
                 } else {
                     let run = f.take().expect("a closure só roda uma vez");
                     let out = run(dev);
-                    // SAFETY: `dev` foi aberto acima e não é mais usado depois do Release
-                    unsafe { LIBMTP_Release_Device(dev) };
+                    // SAFETY: `dev` foi aberto acima; desarma o reset USB forçado antes do Release para não derrubar o MTP no Android
+                    unsafe {
+                        disarm_reset_on_close_usbinfo((*dev).usbinfo, sig);
+                        LIBMTP_Release_Device(dev);
+                    }
                     Ok(out)
                 }
             }
@@ -388,23 +452,34 @@ pub(super) fn with_device<T>(id: (u32, u8), f: impl FnOnce(*mut MtpDevice) -> T)
     Err(last)
 }
 
-/// Storages do aparelho: (id, descrição, capacidade, espaço livre)
+/// Storages do aparelho: (id, descrição, capacidade, espaço livre).
+/// Logo após escolher "Transferência de arquivos (MTP)", o Android pode levar algumas centenas de ms
+/// para publicar o armazenamento interno na sessão; tenta uma segunda vez antes de declarar indisponível.
 fn read_storages(dev: *mut MtpDevice) -> Result<Vec<(u32, String, u64, u64)>, &'static str> {
-    // SAFETY: `dev` válido dentro de with_device; sortby 0 = sem ordenação
-    if unsafe { LIBMTP_Get_Storage(dev, 0) } != 0 {
-        return Err("storage_unavailable");
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        // SAFETY: `dev` válido dentro de with_device; sortby 0 = sem ordenação
+        unsafe { LIBMTP_Clear_Errorstack(dev) };
+        if unsafe { LIBMTP_Get_Storage(dev, 0) } != 0 {
+            continue;
+        }
+        let mut out = Vec::new();
+        // SAFETY: lista encadeada preenchida pela libmtp; percorrida só para leitura
+        let mut cur = unsafe { (*dev).storage };
+        while !cur.is_null() && out.len() < MAX_STORAGES {
+            let s = unsafe { &*cur };
+            let desc = unsafe { borrow_string(s.description) };
+            let name = if desc.is_empty() { format!("Storage {}", s.id) } else { desc };
+            out.push((s.id, name, s.max_capacity, s.free_space_bytes));
+            cur = s.next;
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
     }
-    let mut out = Vec::new();
-    // SAFETY: lista encadeada preenchida pela libmtp; percorrida só para leitura
-    let mut cur = unsafe { (*dev).storage };
-    while !cur.is_null() && out.len() < MAX_STORAGES {
-        let s = unsafe { &*cur };
-        let desc = unsafe { borrow_string(s.description) };
-        let name = if desc.is_empty() { format!("Storage {}", s.id) } else { desc };
-        out.push((s.id, name, s.max_capacity, s.free_space_bytes));
-        cur = s.next;
-    }
-    Ok(out)
+    Err("storage_unavailable")
 }
 
 pub(super) type ItemRow = (u32, String, bool, u64, i64);
@@ -592,9 +667,70 @@ mod tests {
     }
 
     #[test]
+    fn pick_device_follows_renumbered_device_only_when_unambiguous() {
+        assert_eq!(pick_device(&[(3, 38)], (3, 36)), Some(0));
+        assert_eq!(pick_device(&[(3, 36), (3, 40)], (3, 36)), Some(0));
+        assert_eq!(pick_device(&[(3, 38), (3, 40)], (3, 36)), None);
+        assert_eq!(pick_device(&[(4, 38)], (3, 36)), None);
+        assert_eq!(pick_device(&[], (3, 36)), None);
+    }
+
+    #[test]
     fn browse_rejects_bad_ids_before_touching_device() {
         assert_eq!(browse("3:6x", None, &[])["kind"], "invalid_device");
         assert_eq!(browse("3:6", Some("abc"), &[])["kind"], "invalid_storage");
         assert_eq!(browse("3:6", Some("1"), &["Download", ""])["kind"], "invalid_folder");
+    }
+
+    #[test]
+    fn clean_usb_label_strips_controls_and_caps_length() {
+        assert_eq!(clean_usb_label("  \n\t "), None);
+        assert_eq!(clean_usb_label("  Xiaomi\n\0 "), Some("Xiaomi".into()));
+        let long = "A".repeat(200);
+        assert_eq!(clean_usb_label(&long).as_deref().map(str::len), Some(128));
+    }
+
+    #[test]
+    fn read_sysfs_usb_names_parses_devices_and_skips_interfaces() {
+        let dir = std::env::temp_dir().join(format!("kappa-mtp-sysfs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dev = dir.join("3-1");
+        let iface = dir.join("3-1:1.0");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::create_dir_all(&iface).unwrap();
+        std::fs::write(dev.join("busnum"), "3\n").unwrap();
+        std::fs::write(dev.join("devnum"), "12\n").unwrap();
+        std::fs::write(dev.join("manufacturer"), "Xiaomi\n").unwrap();
+        std::fs::write(dev.join("product"), "POCO X7 Pro\n").unwrap();
+
+        let map = read_sysfs_usb_names(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&(3, 12)), Some(&(Some("Xiaomi".into()), Some("POCO X7 Pro".into()))));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn disarm_reset_on_close_checks_device_signature_before_clearing_bit() {
+        let mut fake = PtpUsb {
+            _prefix: [0u8; 0x58],
+            rawdevice: RawDevice {
+                device_entry: DeviceEntry {
+                    vendor: std::ptr::null_mut(),
+                    vendor_id: 0x2717,
+                    product: std::ptr::null_mut(),
+                    product_id: 0xff40,
+                    device_flags: 0x1800_8106,
+                },
+                bus_location: 3,
+                devnum: 12,
+            },
+        };
+        let ptr: *mut c_void = (&mut fake as *mut PtpUsb).cast();
+        assert!(!unsafe { disarm_reset_on_close_usbinfo(ptr, (0x2717, 0xff40, 3, 99)) });
+        assert_eq!(fake.rawdevice.device_entry.device_flags, 0x1800_8106);
+
+        assert!(unsafe { disarm_reset_on_close_usbinfo(ptr, (0x2717, 0xff40, 3, 12)) });
+        assert_eq!(fake.rawdevice.device_entry.device_flags, 0x0800_8106);
     }
 }

@@ -25,6 +25,8 @@ Item {
     readonly property bool storageMode: items.length > 0 && items[0].storage === true
     readonly property var rows: sortRows(filterRows(items, nameMatcher, category), sortField, sortDirection)
     readonly property string shownStatus: status !== "" ? status : ((rows.length === 0 && items.length > 0) ? (isPt ? "Nenhum resultado" : "No results") : "")
+    readonly property bool isBusyStatus: status === (isPt ? "Carregando…" : "Loading…") || status === (isPt ? "Tentando de novo…" : "Retrying…")
+    readonly property bool canRetryStatus: items.length === 0 && status !== "" && !isBusyStatus && status !== (isPt ? "Vazio" : "Empty")
 
     // Seleção (nomes na pasta atual): o App é dono do estado; aqui só se pede a mudança por sinal
     property var selectedNames: []
@@ -258,20 +260,54 @@ Item {
     }
 
     // Estado: carregando, erro ou pasta vazia
-    Text {
+    Column {
         z: 2
         anchors.top: colHeader.bottom
-        anchors.topMargin: 16
+        anchors.topMargin: 20
         anchors.horizontalCenter: parent.horizontalCenter
+        spacing: 12
         visible: root.shownStatus !== ""
-        textFormat: Text.PlainText
-        text: root.shownStatus
-        wrapMode: Text.WordWrap
-        width: Math.min(parent.width - 40, 520)
-        horizontalAlignment: Text.AlignHCenter
-        font.family: Tokens.ui
-        font.pixelSize: 13
-        color: KappaTheme.inkDim
+
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
+            text: root.shownStatus
+            wrapMode: Text.WordWrap
+            width: Math.min(root.width - 40, 520)
+            horizontalAlignment: Text.AlignHCenter
+            font.family: Tokens.ui
+            font.pixelSize: 13
+            color: KappaTheme.inkDim
+        }
+
+        Rectangle {
+            visible: root.canRetryStatus
+            anchors.horizontalCenter: parent.horizontalCenter
+            implicitWidth: retryLabel.implicitWidth + 24
+            implicitHeight: 30
+            radius: Math.min(root.effectiveRadius, 6)
+            color: retryStatusMouse.containsMouse ? KappaTheme.tint10 : KappaTheme.paperLift
+            border.width: 1
+            border.color: retryStatusMouse.containsMouse ? KappaTheme.lineStrong : KappaTheme.line
+
+            Text {
+                id: retryLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: root.isPt ? "↻  Tentar novamente" : "↻  Try again"
+                font.family: Tokens.ui
+                font.pixelSize: 12
+                color: KappaTheme.ink
+            }
+
+            MouseArea {
+                id: retryStatusMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.refreshRequested()
+            }
+        }
     }
 
     // Lista

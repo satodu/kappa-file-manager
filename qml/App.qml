@@ -353,8 +353,10 @@ Rectangle {
         id: listProc
         stdout: StdioCollector {
             onStreamFinished: {
+                var raw = (this.text || "").trim();
+                if (raw === "") return;
                 try {
-                    var data = JSON.parse(this.text);
+                    var data = JSON.parse(raw);
                     if (data.ok) {
                         app.currentPath = data.path;
                         app.restoringPath = false;
@@ -401,8 +403,10 @@ Rectangle {
         id: rightListProc
         stdout: StdioCollector {
             onStreamFinished: {
+                var raw = (this.text || "").trim();
+                if (raw === "") return;
                 try {
-                    var data = JSON.parse(this.text);
+                    var data = JSON.parse(raw);
                     if (data.ok) {
                         app.rightPath = data.path;
                         app.folderRightEntries = data.entries || [];
@@ -426,8 +430,10 @@ Rectangle {
         command: [app.backendBin, "--places-json"]
         stdout: StdioCollector {
             onStreamFinished: {
+                var raw = (this.text || "").trim();
+                if (raw === "") return;
                 try {
-                    var data = JSON.parse(this.text);
+                    var data = JSON.parse(raw);
                     if (data.ok) {
                         app.placesList = data.places || [];
                         app.devicesList = data.devices || [];
@@ -484,12 +490,33 @@ Rectangle {
         onTriggered: if (!mtpBrowseProc.running && app.viewMode === "mtp") mtpBrowseProc.running = true
     }
 
+    // Aparelho que não responde (sessão MTP nunca abre): desiste em vez de carregar para sempre
+    property bool mtpTimedOut: false
+    Timer {
+        id: mtpBrowseWatchdog
+        interval: 25000
+        running: mtpBrowseProc.running && app.viewMode === "mtp"
+        onTriggered: {
+            app.mtpTimedOut = true;
+            mtpRetryTimer.stop();
+            mtpBrowseProc.running = false;
+            app.mtpBrowseItems = [];
+            app.mtpStatus = app.isPt
+                ? "O aparelho não respondeu. Desbloqueie a tela, escolha Transferência de arquivos (MTP), reconecte o cabo e tente de novo."
+                : "The device did not respond. Unlock the screen, pick File transfer (MTP), reconnect the cable and try again.";
+        }
+    }
+
     Process {
         id: mtpBrowseProc
+        onRunningChanged: if (running) app.mtpTimedOut = false
         stdout: StdioCollector {
             onStreamFinished: {
+                if (app.mtpTimedOut) return;
+                var raw = (this.text || "").trim();
+                if (raw === "") return;
                 try {
-                    var data = JSON.parse(this.text);
+                    var data = JSON.parse(raw);
                     if (!data.ok) {
                         // Falhas passageiras (aparelho ocupado, listagem recusada): tenta de novo antes de desistir
                         var transient = ["device_busy", "busy", "list_failed", "device_not_found"].indexOf(data.kind) !== -1;
@@ -675,25 +702,35 @@ Rectangle {
             return;
         }
         if (ids === app.mtpKnownIds || transferring) return;
-        // Mudou: lista completa agora. Sem mudança mas ainda desconhecido: tenta de novo no máximo a cada 10 s.
-        if (changed || Date.now() - app.mtpLastListAt > 10000) {
+        // --mtp-json lê apenas descritores USB/sysfs (sem abrir sessão MTP nem resetar o aparelho).
+        // Quando o ID no barramento muda (ex.: usuário trocou para Transferência de arquivos), atualiza na hora.
+        if (changed || Date.now() - app.mtpLastListAt > 15000) {
             app.mtpLastListAt = Date.now();
             app.refreshMtp();
         }
     }
     function mtpApplyList(devices) {
+        var wasEmpty = app.mtpList.length === 0;
         // Só troca a lista se mudou: reatribuir recria os itens da Sidebar e eles "piscam"
         if (JSON.stringify(devices) !== JSON.stringify(app.mtpList)) app.mtpList = devices;
         app.mtpKnownIds = devices.map(function(d) { return d.id; }).sort().join(",");
         if (app.viewMode !== "mtp" || devices.length === 0) return;
-        for (var i = 0; i < devices.length; i++) if (devices[i].id === app.mtpDevice) return;
-        // O número do aparelho no USB muda ao reconectar: reata ao mesmo modelo e recarrega a pasta
+        for (var i = 0; i < devices.length; i++) {
+            if (devices[i].id === app.mtpDevice) {
+                if (wasEmpty && app.mtpBrowseItems.length === 0 && !mtpBrowseProc.running) {
+                    app.mtpRetries = 0;
+                    app.loadMtpLevel(false);
+                }
+                return;
+            }
+        }
+        // O número do aparelho no USB muda ao reconectar ou trocar para MTP: reata ao mesmo modelo e recarrega
         for (var j = 0; j < devices.length; j++) {
             if (devices[j].vendor_id === app.mtpDeviceVid && devices[j].product_id === app.mtpDevicePid) {
                 app.mtpDevice = devices[j].id;
                 app.notify(app.isPt ? "Celular reconectado." : "Phone reconnected.");
                 app.mtpRetries = 0;
-                app.loadMtpLevel(true);
+                app.loadMtpLevel(app.mtpBrowseItems.length > 0);
                 return;
             }
         }
@@ -719,7 +756,7 @@ Rectangle {
         if (kind === "device_busy") return app.isPt ? "Aparelho ocupado ou sem permissão de acesso USB." : "Device busy or USB access denied.";
         if (kind === "list_failed") return app.isPt ? "O aparelho recusou listar esta pasta. Tente de novo." : "The device refused to list this folder. Try again.";
         if (kind === "path_not_found") return app.isPt ? "Pasta não encontrada no aparelho." : "Folder not found on the device.";
-        if (kind === "storage_unavailable") return app.isPt ? "Não foi possível ler os armazenamentos do aparelho." : "Could not read the device storages.";
+        if (kind === "storage_unavailable") return app.isPt ? "Nenhum armazenamento disponível. Desbloqueie o celular e escolha Transferência de arquivos (MTP) na notificação USB." : "No storage available. Unlock the phone and pick File transfer (MTP) in the USB notification.";
         return app.isPt ? "Erro ao ler o aparelho (" + kind + ")." : "Error reading the device (" + kind + ").";
     }
     function loadMtpLevel(keep) {
@@ -2116,7 +2153,9 @@ Rectangle {
             }
             // Ctrl+R: Recarregar pasta
             if (event.key === Qt.Key_R) {
-                if (app.isSplit && app.activePane === "right") {
+                if (app.mtpActive) {
+                    app.loadMtpLevel();
+                } else if (app.isSplit && app.activePane === "right") {
                     app.loadRightFolder(app.rightPath);
                 } else {
                     app.loadFolder(app.currentPath);
@@ -2195,7 +2234,13 @@ Rectangle {
 
         // F5: Recarregar
         if (event.key === Qt.Key_F5) {
-            app.loadFolder(app.currentPath);
+            if (app.mtpActive) {
+                app.loadMtpLevel();
+            } else if (app.isSplit && app.activePane === "right") {
+                app.loadRightFolder(app.rightPath);
+            } else {
+                app.loadFolder(app.currentPath);
+            }
             event.accepted = true;
             return;
         }

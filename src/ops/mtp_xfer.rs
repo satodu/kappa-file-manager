@@ -77,7 +77,7 @@ fn kind_text(kind: &str) -> String {
     match kind {
         "device_not_found" => "Celular não encontrado. Desbloqueie e escolha Transferência de arquivos (MTP).".into(),
         "device_busy" => "Aparelho ocupado ou sem permissão de acesso USB.".into(),
-        "storage_unavailable" => "Não foi possível ler os armazenamentos do aparelho.".into(),
+        "storage_unavailable" => "Nenhum armazenamento disponível. Desbloqueie o celular e escolha Transferência de arquivos (MTP).".into(),
         "path_not_found" => "Pasta ou arquivo não encontrado no aparelho.".into(),
         "list_failed" => "O aparelho recusou listar uma pasta. Tente de novo.".into(),
         other => format!("Erro no aparelho ({other})."),
