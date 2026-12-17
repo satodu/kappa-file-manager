@@ -27,6 +27,6 @@ pkgbase = kappa-file-manager
 	optdepends = swww: set an image as wallpaper from the details panel
 	optdepends = ghostty: default terminal for "Open terminal here" (any terminal in $TERMINAL also works)
 	source = kappa-file-manager-1.2.0.tar.gz::https://github.com/satodu/kappa-file-manager/archive/refs/tags/v1.2.0.tar.gz
-	sha256sums = 385b2f8510cbec0e7730a6183fe8bdd0ccea4fe99d0420a67bb7f886c3b6bfd8
+	sha256sums = 3ac1a57d75cdfb7493d5643198419983d104d89c10874b5d8c8fca8fb92f3d52
 
 pkgname = kappa-file-manager
