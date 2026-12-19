@@ -21,4 +21,6 @@ case "$1" in
     ;;
 esac
 
+# Ryoku 2: o Tokens lê colors.json/shell.json via XHR de arquivo local
+export QML_XHR_ALLOW_FILE_READ=1
 exec quickshell -p /usr/share/kappa-file-manager/qml/shell.qml "$@"
