@@ -25,7 +25,7 @@ optdepends=('ryoku-desktop: follow the Ryoku theme, radius and language'
             'ffmpeg: video thumbnails in the grid')
 _tag="v${pkgver//_/-}"
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
-sha256sums=('37ab872b3bbdae6e9af6e5c76f61b58b906c0c7bd24db397b98ff6ee2cdcd488')
+sha256sums=('2ea955e8a1e32635f252648fe0fe1e7c77a26cc72fcdcbac28e9a52c3cf1f967')
 
 prepare() {
   cd "$pkgname-${pkgver//_/-}"
