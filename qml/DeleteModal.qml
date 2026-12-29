@@ -70,6 +70,8 @@ property bool cloud: false
     Rectangle {
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.6)
+        opacity: root.visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
 
         MouseArea {
             anchors.fill: parent
@@ -95,6 +97,12 @@ property bool cloud: false
         color: KappaTheme.paperLift
         border.width: 1
         border.color: root.permanent ? Qt.rgba(KappaTheme.sun.r, KappaTheme.sun.g, KappaTheme.sun.b, 0.6) : KappaTheme.lineStrong
+        opacity: root.visible ? 1 : 0
+        transform: Translate {
+            y: root.visible ? 0 : 8
+            Behavior on y { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
 
         MouseArea { anchors.fill: parent }
 
@@ -389,6 +397,9 @@ property bool cloud: false
                     color: cancelArea.containsMouse ? KappaTheme.tint10 : "transparent"
                     border.width: 1
                     border.color: KappaTheme.line
+                    scale: cancelArea.pressed ? Motion.pressScale : 1
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
 
                     Text {
                         textFormat: Text.PlainText
@@ -413,6 +424,9 @@ property bool cloud: false
                     radius: root.effectiveRadius
                     color: KappaTheme.sun
                     opacity: root.canConfirm ? 1.0 : 0.4
+                    scale: confirmArea.pressed ? Motion.pressScale : 1
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
 
                     Text {
                         textFormat: Text.PlainText
@@ -427,6 +441,7 @@ property bool cloud: false
                         color: KappaTheme.inkOnBone
                     }
                     MouseArea {
+                        id: confirmArea
                         anchors.fill: parent
                         enabled: root.canConfirm
                         cursorShape: Qt.PointingHandCursor

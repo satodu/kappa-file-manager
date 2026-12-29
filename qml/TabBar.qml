@@ -22,9 +22,11 @@ Rectangle {
 
         // Repeater de Abas
         Repeater {
+            id: tabRepeater
             model: root.tabs
 
             delegate: Rectangle {
+                id: tabDelegate
                 required property var modelData
                 required property int index
 
@@ -35,15 +37,21 @@ Rectangle {
                 border.width: 1
                 border.color: root.activeIndex === index ? KappaTheme.lineStrong : KappaTheme.lineSoft
 
-                // Linha superior vermillion ativa
-                Rectangle {
-                    anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    height: 2
-                    color: KappaTheme.sun
-                    visible: root.activeIndex === index
+                // Entrada da aba nova: fade + scale a partir de menuFromScale
+                property real _enterScale: Motion.menuFromScale
+                opacity: 0
+                Component.onCompleted: {
+                    _enterAnim.start();
                 }
+                ParallelAnimation {
+                    id: _enterAnim
+                    NumberAnimation { target: tabDelegate; property: "opacity"; to: 1; duration: Motion.menu; easing.type: Motion.easeOut }
+                    NumberAnimation { target: tabDelegate; property: "_enterScale"; to: 1; duration: Motion.menu; easing.type: Motion.easeOut }
+                }
+                scale: (tabMouse.pressed ? Motion.pressScale : 1) * _enterScale
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 // Área de clique da aba (fica atrás do botão fechar)
                 MouseArea {
@@ -106,6 +114,10 @@ Rectangle {
                             color: closeMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkFaint
                         }
 
+                        scale: closeMouse.pressed ? Motion.pressScale : 1
+                        Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                        Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
                         MouseArea {
                             id: closeMouse
                             anchors.fill: parent
@@ -117,10 +129,6 @@ Rectangle {
                             }
                         }
                     }
-                }
-
-                Behavior on color {
-                    ColorAnimation { duration: 120; easing.type: Easing.OutExpo }
                 }
             }
         }
@@ -151,9 +159,10 @@ Rectangle {
                 onClicked: root.newTabRequested()
             }
 
-            Behavior on color {
-                ColorAnimation { duration: 120; easing.type: Easing.OutExpo }
-            }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            scale: newTabMouse.pressed ? Motion.pressScale : 1
         }
 
         Item { Layout.fillWidth: true }
@@ -166,6 +175,20 @@ Rectangle {
             font.pixelSize: 11
             color: KappaTheme.inkFaint
         }
+    }
+
+    // Indicador da aba ativa desliza (x/width) até a aba selecionada
+    Rectangle {
+        id: activeIndicator
+        anchors.top: parent.top
+        height: 2
+        color: KappaTheme.sun
+        readonly property var _activeItem: tabRepeater.itemAt(root.activeIndex)
+        x: _activeItem ? 12 + _activeItem.x : 0
+        width: _activeItem ? _activeItem.width : 0
+        visible: width > 0
+        Behavior on x { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
+        Behavior on width { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
     }
 
     Rectangle {

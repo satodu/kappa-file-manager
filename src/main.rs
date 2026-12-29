@@ -186,6 +186,11 @@ async fn main() {
                 }
                 return;
             }
+            "--dashboard-json" => {
+                // --dashboard-json: painel inicial (recentes, Downloads, lixeira), só leitura, sempre ok
+                println!("{}", ops::dashboard::dashboard());
+                return;
+            }
             "--kde-status-json" => {
                 // --kde-status-json <id>: bateria, rede celular e montagem de um dispositivo KDE Connect (só leitura)
                 let id = args.get(2).map(|s| s.as_str()).unwrap_or("");

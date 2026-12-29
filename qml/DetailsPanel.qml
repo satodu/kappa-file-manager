@@ -86,6 +86,13 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 24
         spacing: 16
+        opacity: root.isOpen ? 1 : 0
+        Behavior on opacity {
+            SequentialAnimation {
+                PauseAnimation { duration: root.isOpen ? Motion.ms(60) : 0 }
+                NumberAnimation { duration: Motion.split; easing.type: Motion.easeEmph }
+            }
+        }
 
         // 1. Cabeçalho da Seção PREVIEW (Nó 562: 292x20)
         RowLayout {
@@ -340,6 +347,7 @@ Rectangle {
                     text: root.fileItem ? root.fileItem.path : "—"
                     font.family: Tokens.ui; font.pixelSize: 12
                     color: pathMouse.containsMouse ? KappaTheme.sun : KappaTheme.ink
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
                     MouseArea {
@@ -389,6 +397,9 @@ Rectangle {
                         color: modelData
                         border.width: 1
                         border.color: swatchMouse.containsMouse ? KappaTheme.sun : KappaTheme.line
+                        scale: swatchMouse.pressed ? Motion.pressScale : 1
+                        Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                        Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                         MouseArea {
                             id: swatchMouse
                             anchors.fill: parent
@@ -427,6 +438,10 @@ Rectangle {
                     color: KappaTheme.ink
                 }
 
+                scale: openBtnMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 MouseArea {
                     id: openBtnMouse
                     anchors.fill: parent
@@ -458,6 +473,10 @@ Rectangle {
                     color: wallBtnMouse.containsMouse ? KappaTheme.paper : KappaTheme.sun
                 }
 
+                scale: wallBtnMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 MouseArea {
                     id: wallBtnMouse
                     anchors.fill: parent

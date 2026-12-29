@@ -72,7 +72,9 @@ Rectangle {
             font.family: Tokens.ui
             font.pixelSize: 12
             color: KappaTheme.ink
-            visible: root.selectedItem !== null
+            opacity: root.selectedItem !== null ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
         }
 
         Item { Layout.fillWidth: true }
@@ -102,8 +104,12 @@ Rectangle {
                     font.family: Tokens.ui
                     font.pixelSize: 12
                     color: themeArea.containsMouse ? KappaTheme.ink : KappaTheme.inkDim
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 }
             }
+
+            scale: themeArea.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
 
             MouseArea {
                 id: themeArea

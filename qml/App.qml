@@ -27,7 +27,7 @@ Rectangle {
     property var devicesList: []
     property var selectedItem: null
     property string errorMessage: ""
-    property string viewMode: Quickshell.env("KAPPA_VIEW") || "list" // "list" | "grid" | "kde"
+    property string viewMode: Quickshell.env("KAPPA_VIEW") || "list" // "list" | "grid" | "kde" | "mtp" | "dash"
     property var activeKdeDevice: null
 
     // Painel de Detalhes (Frame 155 - Kappa / Detalhes)
@@ -35,6 +35,7 @@ Rectangle {
 
     // Split View (Divisão em dois painéis lado a lado - F3)
     property bool isSplit: false
+    property bool splitClosing: false
     property string rightPath: app.homeDir
     property var rightEntries: []
     property var folderRightEntries: []
@@ -220,6 +221,28 @@ Rectangle {
         }
         return !allHere;
     }
+    // Arrasto vindo de OUTRA janela do Kappa (outro processo): só com o mime próprio do Kappa e só URIs file://
+    // absolutas. Os caminhos valem apenas enquanto o ponteiro está sobre um destino; o backend valida tudo de novo.
+    property bool externalDrag: false
+    function adoptDrag(drag) {
+        if (!drag || (app.draggingPaths.length > 0 && !app.externalDrag)) return;
+        var fmts = drag.formats || [];
+        var ok = false;
+        for (var i = 0; i < fmts.length; i++) if (fmts[i] === "application/x-kappa-paths") ok = true;
+        if (!ok) return;
+        var urls = drag.urls || [];
+        var lines = [];
+        for (var j = 0; j < urls.length && j < 4096; j++) lines.push(urls[j].toString());
+        var paths = KappaSafe.pathsFromClipboard(lines.join("\n"));
+        if (paths.length !== urls.length) paths = [];
+        app.draggingPaths = paths;
+        app.externalDrag = paths.length > 0;
+    }
+    function releaseDrag() {
+        if (!app.externalDrag) return;
+        app.externalDrag = false;
+        app.draggingPaths = [];
+    }
     function requestDrop(paths, destDir) {
         if (!paths || paths.length === 0 || !destDir) return;
         if (app.transferState === "running" || app.transferState === "paused") {
@@ -339,6 +362,7 @@ Rectangle {
         var right = app.focusedPane === "right";
         if (right ? app.rightGroupByType : app.groupByType) return app.isPt ? "07 // TIPOS" : "07 // TYPES";
         if (app.showDetails) return app.isPt ? "02 // DETALHES" : "02 // DETAILS";
+        if (app.viewMode === "dash") return app.isPt ? "00 // PAINEL" : "00 // DASHBOARD";
         if (app.viewMode === "kde") return "04 // KDE CONNECT";
         if (right ? app.rightIsSearching : app.isSearching) return app.isPt ? "08 // BUSCA" : "08 // SEARCH";
         if (app.focusedViewMode === "grid") return app.isPt ? "05 // GRADE" : "05 // GRID";
@@ -678,7 +702,7 @@ Rectangle {
     // Seleção (nomes na pasta atual) e área de transferência do celular: { device, storage, paths: [relativos], action }
     property var mtpSelected: []
     property var mtpClip: null
-    readonly property bool dedicatedView: viewMode === "kde" || viewMode === "mtp"
+    readonly property bool dedicatedView: viewMode === "kde" || viewMode === "mtp" || viewMode === "dash"
     // O painel em foco mostra o celular (tela cheia ou Painel A do split)
     readonly property bool mtpActive: viewMode === "mtp" && (!isSplit || activePane === "left")
 
@@ -1027,6 +1051,14 @@ Rectangle {
             }
         }
     }
+    // Painel inicial (viewMode "dash"): clique na marca da Titlebar ou Ctrl+Home.
+    // Abrir pasta a partir dele volta ao modo lista normal (loadFolder já faz isso).
+    function openDashboard() {
+        if (app.isSplit) app.toggleSplit();
+        app.viewMode = "dash";
+        app.forceActiveFocus();
+    }
+
     function closeMtp() {
         if (mtpBrowseProc.running) mtpBrowseProc.running = false;
         app.mtpStack = [];
@@ -1835,10 +1867,22 @@ Rectangle {
         // As buscas não passam de um modo para o outro
         app.resetSearch("left");
         app.resetSearch("right");
-        app.isSplit = !app.isSplit;
-        if (!app.isSplit) {
+        if (app.isSplit && app.splitClosing) {
+            // Reabrir durante a saída só cancela o fechamento
+            app.splitClosing = false;
+            splitCloseTimer.stop();
+            app.forceActiveFocus();
+            return;
+        }
+        if (app.isSplit) {
+            app.splitClosing = true;
             app.activePane = "left";
-        } else if (app.folderRightEntries.length === 0) {
+            splitCloseTimer.restart();
+            app.forceActiveFocus();
+            return;
+        }
+        app.isSplit = true;
+        if (app.folderRightEntries.length === 0) {
             // Painel direito novo começa com a visualização do esquerdo
             app.rightViewMode = app.viewMode === "grid" ? "grid" : "list";
             app.rightSortField = app.sortField;
@@ -2172,6 +2216,12 @@ Rectangle {
             // Ctrl+W: Fechar aba
             if (event.key === Qt.Key_W) {
                 app.closeTab(app.activeTabIndex);
+                event.accepted = true;
+                return;
+            }
+            // Ctrl+Home: Painel inicial
+            if (event.key === Qt.Key_Home) {
+                app.openDashboard();
                 event.accepted = true;
                 return;
             }
@@ -2814,6 +2864,7 @@ Rectangle {
             onSearchCleared: {
                 app.searchFiles("left", "");
             }
+            onBrandClicked: app.openDashboard()
         }
 
         // Banner de erro: faixa com marcador "// ERRO_" e hairline
@@ -3027,6 +3078,36 @@ Rectangle {
                     }
                 }
 
+                // Painel inicial: estado do sistema (discos, recentes, downloads...)
+                Dashboard {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: app.viewMode === "dash"
+                    devicesList: app.devicesList
+                    sshList: app.sshList
+                    cloudList: app.cloudList
+                    mtpList: app.mtpList
+                    pinnedPlaces: app.pinnedPlaces
+                    onDeviceClicked: function(dev) { app.mountAndOpenDevice(dev); }
+                    onNavigateRequested: function(p) {
+                        if (app.isSplit && app.activePane === "right") app.loadRightFolder(p);
+                        else app.loadFolder(p);
+                    }
+                    onOpenRequested: function(item) { app.openItem(item); }
+                    onConnectedClicked: function(kind, ref) {
+                        if (kind === "kde") {
+                            app.activeKdeDevice = ref;
+                            app.viewMode = "kde";
+                        } else if (kind === "mtp") {
+                            app.mtpClicked(ref);
+                        } else if (kind === "ssh") {
+                            app.sshClicked(ref);
+                        } else if (kind === "cloud") {
+                            app.cloudClicked(ref);
+                        }
+                    }
+                }
+
                 // Navegação de celular MTP (somente leitura)
                 MtpBrowser {
                     Layout.fillWidth: true
@@ -3067,6 +3148,7 @@ Rectangle {
                 // Viewport de Arquivos em Modo Normal (Aba única)
                 FileList {
                     id: fileList
+                    loading: listProc.running
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     folderPath: app.currentPath
@@ -3100,6 +3182,13 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     visible: app.isSplit && (!app.dedicatedView || app.viewMode === "mtp")
+
+                    Timer {
+                        id: splitCloseTimer
+                        interval: Motion.split
+                        repeat: false
+                        onTriggered: { app.isSplit = false; app.splitClosing = false; }
+                    }
 
                     // Painel A (Nó 2575: Pane A)
                     Item {
@@ -3224,6 +3313,7 @@ Rectangle {
                             // Lista de arquivos do Painel A (Nó 2509)
                             FileList {
                                 id: splitFileListA
+                                loading: listProc.running
                                 visible: app.viewMode !== "mtp"
                                 showWatermark: false
                                 folderPath: app.currentPath
@@ -3332,6 +3422,13 @@ Rectangle {
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
+                        enabled: !app.splitClosing
+                        opacity: (app.isSplit && !app.splitClosing) ? 1 : 0
+                        transform: Translate {
+                            x: (app.isSplit && !app.splitClosing) ? 0 : 24
+                            Behavior on x { NumberAnimation { duration: Motion.split; easing.type: Motion.easeEmph } }
+                        }
+                        Behavior on opacity { NumberAnimation { duration: Motion.split; easing.type: Motion.easeEmph } }
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -3411,6 +3508,7 @@ Rectangle {
                             // Lista de arquivos do Painel B (Nó 2587)
                             FileList {
                                 id: splitFileListB
+                                loading: rightListProc.running
                                 folderPath: app.rightPath
                                 onDropRequested: function(paths, destDir) { app.requestDrop(paths, destDir); }
                                 Layout.fillWidth: true
@@ -3484,8 +3582,8 @@ Rectangle {
 
                 Behavior on Layout.preferredWidth {
                     NumberAnimation {
-                        duration: 180
-                        easing.type: Easing.OutExpo
+                        duration: Motion.split
+                        easing.type: Motion.easeEmph
                     }
                 }
             }
@@ -3732,8 +3830,10 @@ Rectangle {
         border.color: KappaTheme.sun
         opacity: app.draggingCount > 0 ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 140 } }
-        Behavior on anchors.bottomMargin { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        scale: app.draggingCount > 0 ? 1 : 0.96
+        Behavior on opacity { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
+        Behavior on scale { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
 
         Row {
             id: dragPillRow

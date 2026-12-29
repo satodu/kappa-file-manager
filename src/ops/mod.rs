@@ -5,6 +5,7 @@ pub mod cloud;
 pub mod openwith;
 pub mod integration;
 pub mod kdestatus;
+pub mod dashboard;
 pub mod mtp;
 pub mod mtp_xfer;
 pub mod ssh;

@@ -200,14 +200,15 @@ pub fn format_file_size(bytes: u64) -> String {
 pub fn format_date(time: SystemTime) -> String {
     let dt: DateTime<Local> = time.into();
 
-    // Checa idioma do Ryoku em ~/.config/ryoku/shell.json ou LANG
-    let is_english = std::fs::read_to_string(dirs::home_dir().map(|h| h.join(".config/ryoku/shell.json")).unwrap_or_default())
+    // Checa idioma do Ryoku em ~/.config/ryoku/shell.json ou LANG, uma vez por processo (antes era por arquivo)
+    static IS_ENGLISH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let is_english = *IS_ENGLISH.get_or_init(|| std::fs::read_to_string(dirs::home_dir().map(|h| h.join(".config/ryoku/shell.json")).unwrap_or_default())
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|j| j.get("language").and_then(|l| l.as_str().map(|s| s == "en")))
         .unwrap_or_else(|| {
             std::env::var("LANG").map(|l| l.starts_with("en")).unwrap_or(false)
-        });
+        }));
 
     let month_str = if is_english {
         match dt.month() {

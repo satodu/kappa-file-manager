@@ -48,6 +48,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         color: Qt.rgba(0, 0, 0, 0.6)
+        opacity: root.visible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
         MouseArea { anchors.fill: parent; onClicked: root.cancelled() }
     }
 
@@ -69,6 +71,12 @@ Item {
         color: KappaTheme.paperLift
         border.width: 1
         border.color: KappaTheme.lineStrong
+        opacity: root.visible ? 1 : 0
+        transform: Translate {
+            y: root.visible ? 0 : 8
+            Behavior on y { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
 
         MouseArea { anchors.fill: parent }
 
@@ -211,6 +219,7 @@ Item {
                     height: 34
                     radius: root.effectiveRadius
                     color: (rowMouse.containsMouse || ListView.isCurrentItem) ? KappaTheme.tint10 : "transparent"
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                     RowLayout {
                         anchors.fill: parent
@@ -240,6 +249,7 @@ Item {
                 implicitHeight: 32
                 radius: root.effectiveRadius
                 color: rememberArea.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 RowLayout {
                     id: rememberRow
                     anchors.fill: parent
@@ -296,6 +306,9 @@ Item {
                     color: cancelArea.containsMouse ? KappaTheme.tint10 : "transparent"
                     border.width: 1
                     border.color: KappaTheme.line
+                    scale: cancelArea.pressed ? Motion.pressScale : 1
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                     Text {
                         textFormat: Text.PlainText
                         anchors.centerIn: parent
@@ -320,6 +333,9 @@ Item {
                     radius: root.effectiveRadius
                     opacity: enabled ? 1 : 0.4
                     color: (enabled && openArea.containsMouse) ? Qt.lighter(KappaTheme.sun, 1.1) : KappaTheme.sun
+                    scale: openArea.pressed ? Motion.pressScale : 1
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                     Text {
                         textFormat: Text.PlainText
                         anchors.centerIn: parent

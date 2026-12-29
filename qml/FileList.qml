@@ -142,11 +142,28 @@ Item {
             var u = KappaSafe.fileUrl(paths[i]);
             if (u !== "") uris.push(u);
         }
-        return ({ "text/uri-list": uris.join("\r\n") + "\r\n" });
+        // O mime "application/x-kappa-paths" só marca que o arrasto saiu de uma janela do Kappa (sem dados próprios)
+        return ({ "text/uri-list": uris.join("\r\n") + "\r\n", "application/x-kappa-paths": "1" });
     }
 
     // Pasta que esta lista mostra (destino de um arrasto solto no fundo da lista) e pedido de soltar arquivos
     property string folderPath: ""
+    property int folderGen: 0
+    // Geração já animada: a cascata só roda na troca de pasta, nunca na rolagem
+    // (o ListView/GridView recria delegates ao rolar, e o onCompleted deles não pode reanimar).
+    property int animatedGen: -1
+    property real folderChangedAt: Date.now()
+    onFolderPathChanged: {
+        folderGen++;
+        folderChangedAt = Date.now();
+        _claimTimer.restart();
+    }
+    Component.onCompleted: _claimTimer.restart()
+    Timer {
+        id: _claimTimer
+        interval: Motion.menu + Motion.staggerMax * Motion.stagger
+        onTriggered: root.animatedGen = root.folderGen
+    }
     signal dropRequested(var paths, string destDir)
 
     // Só aceita arrasto que nasceu no Kappa (app.draggingPaths); o conteúdo do drop é ignorado
@@ -178,14 +195,48 @@ Item {
         }
     }
 
+    // Carregando a pasta (o Process da listagem está rodando). A barra só aparece se passar de 150 ms,
+    // para pastas rápidas não piscarem.
+    property bool loading: false
+    property bool loadingShown: false
+    onLoadingChanged: { if (loading) loadingDelay.restart(); else { loadingDelay.stop(); loadingShown = false; } }
+    Timer { id: loadingDelay; interval: 150; onTriggered: root.loadingShown = root.loading }
+
+    Item {
+        id: loadingBar
+        z: 50
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: 2
+        clip: true
+        opacity: root.loadingShown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+        Rectangle { anchors.fill: parent; color: KappaTheme.line }
+        Rectangle {
+            id: loadingSweep
+            width: parent.width * 0.28
+            height: parent.height
+            color: KappaTheme.sun
+            NumberAnimation on x {
+                running: loadingBar.visible && !Motion.reduced
+                loops: Animation.Infinite
+                from: -loadingSweep.width
+                to: loadingBar.width
+                duration: 900
+                easing.type: Easing.InOutCubic
+            }
+        }
+    }
+
     // Soltar no fundo da lista: destino é a pasta mostrada (útil no split view, de um painel para o outro)
     DropArea {
         id: paneDrop
         anchors.fill: parent
         keys: ["text/uri-list"]
-        enabled: root.folderPath !== "" && root.canDropOn(root.folderPath)
-        onEntered: function(drag) { drag.accepted = true; }
-        onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(root.folderPath); }
+        enabled: root.folderPath !== ""
+        onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(root.folderPath); }
+        onExited: app.releaseDrag()
+        onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(root.folderPath); app.releaseDrag(); }
     }
 
     // Clique no fundo limpa seleção e abre menu de contexto da pasta fora de qualquer item
@@ -225,7 +276,9 @@ Item {
     }
 
     // Marca d'água monumental do Figcraft (Nó 143: 440x637 no canto inferior direito)
+    // Entrada única ao abrir a janela: fade até 0.05 + scale 1.04->1
     Text {
+        id: watermark
         textFormat: Text.PlainText
         anchors.right: parent.right
         anchors.rightMargin: -29
@@ -236,9 +289,16 @@ Item {
         font.pixelSize: 440
         font.bold: true
         color: KappaTheme.ink
-        opacity: 0.05
+        opacity: 0
+        scale: Motion.reduced ? 1 : 1.04
         visible: root.showWatermark
         z: 0
+        Component.onCompleted: watermarkEnter.start()
+        ParallelAnimation {
+            id: watermarkEnter
+            NumberAnimation { target: watermark; property: "opacity"; to: 0.05; duration: Motion.ms(900); easing.type: Motion.easeEmph }
+            NumberAnimation { target: watermark; property: "scale"; to: 1; duration: Motion.ms(900); easing.type: Motion.easeEmph }
+        }
     }
 
     // Cabeçalho de colunas (Apenas visível em modo lista)
@@ -396,7 +456,7 @@ Item {
         }
 
         Behavior on height {
-            NumberAnimation { duration: 140; easing.type: Easing.OutExpo }
+            NumberAnimation { duration: Motion.menu; easing.type: Motion.easeEmph }
         }
     }
 
@@ -483,6 +543,7 @@ Item {
         }
 
         delegate: Rectangle {
+            id: rowDelegate
             required property var modelData
             required property int index
 
@@ -494,6 +555,37 @@ Item {
                 if (isSelected) return KappaTheme.tint10;
                 return rowMouse.containsMouse ? KappaTheme.tint5 : "transparent";
             }
+            Behavior on color { ColorAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
+            scale: rowMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+
+            // Cascata só na troca de pasta (folderGen): primeiros staggerMax, sem repetir na rolagem/reuso
+            readonly property bool _cascade: index < Motion.staggerMax
+            property int _genSeen: -1
+            property real _enter: 1
+            Component.onCompleted: {
+                _genSeen = root.folderGen;
+                var _fresh = (Date.now() - root.folderChangedAt) <= (Motion.menu + Motion.staggerMax * Motion.stagger);
+                if (_cascade && (root.folderGen !== root.animatedGen || _fresh)) { _enter = 0; _enterTimer.restart(); }
+                else _enter = 1;
+            }
+            Timer {
+                id: _enterTimer
+                interval: rowDelegate._cascade ? index * Motion.stagger : 0
+                onTriggered: rowDelegate._enter = 1
+            }
+            Connections {
+                target: root
+                function onFolderGenChanged() {
+                    if (rowDelegate._genSeen !== root.folderGen) {
+                        rowDelegate._genSeen = root.folderGen;
+                        if (rowDelegate._cascade) { rowDelegate._enter = 0; _enterTimer.restart(); }
+                        else rowDelegate._enter = 1;
+                    }
+                }
+            }
+            Behavior on _enter { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
+            transform: Translate { y: 6 * (1 - rowDelegate._enter) }
 
             Drag.dragType: Drag.Automatic
             Drag.supportedActions: Qt.CopyAction
@@ -507,8 +599,9 @@ Item {
 
             // Indicador de arrasto: o item de origem esmaece enquanto os arquivos estão "no ar"
             readonly property bool beingDragged: root.draggingSet[modelData.path] === true
-            opacity: beingDragged ? 0.4 : 1
-            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            property real _dragOpacity: beingDragged ? 0.4 : 1
+            opacity: _dragOpacity * _enter
+            Behavior on _dragOpacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
             // Prepara a imagem que acompanha o ponteiro antes de o arrasto começar
             readonly property bool pointerOver: rowMouse.containsMouse
             onPointerOverChanged: if (pointerOver) root.refreshGhost(modelData)
@@ -526,9 +619,10 @@ Item {
                 z: 5
                 anchors.fill: parent
                 keys: ["text/uri-list"]
-                enabled: modelData.is_dir === true && !beingDragged && root.canDropOn(modelData.path)
-                onEntered: function(drag) { drag.accepted = true; }
-                onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                enabled: modelData.is_dir === true && !beingDragged
+                onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                onExited: app.releaseDrag()
+                onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                 Rectangle {
                     anchors.fill: parent
                     visible: folderDrop.containsDrag
@@ -547,7 +641,8 @@ Item {
                 height: parent.height - 16
                 radius: 1
                 color: KappaTheme.sun
-                visible: isSelected
+                opacity: isSelected ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
             }
 
             RowLayout {
@@ -587,8 +682,10 @@ Item {
                         font.family: Tokens.ui
                         font.pixelSize: 13
                         font.bold: modelData.is_dir
+                        id: nameText_rowMouse
                         color: isSelected ? KappaTheme.ink : (modelData.is_dir ? KappaTheme.ink : KappaTheme.inkDim)
                         elide: Text.ElideRight
+                        NameTip { text: modelData.name; shown: rowMouse.containsMouse && nameText_rowMouse.truncated }
                     }
                 }
 
@@ -652,13 +749,10 @@ Item {
                 }
             }
 
-            Behavior on color {
-                ColorAnimation { duration: 120; easing.type: Easing.OutExpo }
-            }
         }
 
         Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutExpo }
+            NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut }
         }
     }
 
@@ -723,6 +817,38 @@ Item {
                 if (isSelected) return KappaTheme.tint10;
                 return gridMouse.containsMouse ? KappaTheme.tint10 : KappaTheme.tint5;
             }
+            Behavior on color { ColorAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            scale: gridMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+
+            // Cascata só na troca de pasta (folderGen): primeiros staggerMax, sem repetir na rolagem/reuso
+            readonly property bool _cascade: index < Motion.staggerMax
+            property int _genSeen: -1
+            property real _enter: 1
+            Component.onCompleted: {
+                _genSeen = root.folderGen;
+                var _fresh = (Date.now() - root.folderChangedAt) <= (Motion.menu + Motion.staggerMax * Motion.stagger);
+                if (_cascade && (root.folderGen !== root.animatedGen || _fresh)) { _enter = 0; _enterTimer.restart(); }
+                else _enter = 1;
+            }
+            Timer {
+                id: _enterTimer
+                interval: tileBox._cascade ? index * Motion.stagger : 0
+                onTriggered: tileBox._enter = 1
+            }
+            Connections {
+                target: root
+                function onFolderGenChanged() {
+                    if (tileBox._genSeen !== root.folderGen) {
+                        tileBox._genSeen = root.folderGen;
+                        if (tileBox._cascade) { tileBox._enter = 0; _enterTimer.restart(); }
+                        else tileBox._enter = 1;
+                    }
+                }
+            }
+            Behavior on _enter { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
+            transform: Translate { y: 6 * (1 - tileBox._enter) }
 
             Drag.dragType: Drag.Automatic
             Drag.supportedActions: Qt.CopyAction
@@ -736,8 +862,9 @@ Item {
 
             // Indicador de arrasto: o item de origem esmaece enquanto os arquivos estão "no ar"
             readonly property bool beingDragged: root.draggingSet[modelData.path] === true
-            opacity: beingDragged ? 0.4 : 1
-            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            property real _dragOpacity: beingDragged ? 0.4 : 1
+            opacity: _dragOpacity * _enter
+            Behavior on _dragOpacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
             // Prepara a imagem que acompanha o ponteiro antes de o arrasto começar
             readonly property bool pointerOver: gridMouse.containsMouse
             onPointerOverChanged: if (pointerOver) root.refreshGhost(modelData)
@@ -760,9 +887,10 @@ Item {
                 z: 5
                 anchors.fill: parent
                 keys: ["text/uri-list"]
-                enabled: modelData.is_dir === true && !beingDragged && root.canDropOn(modelData.path)
-                onEntered: function(drag) { drag.accepted = true; }
-                onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                enabled: modelData.is_dir === true && !beingDragged
+                onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                onExited: app.releaseDrag()
+                onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                 Rectangle {
                     anchors.fill: parent
                     visible: folderDrop.containsDrag
@@ -778,9 +906,13 @@ Item {
             Shape {
                 id: cornerTicks
                 anchors.fill: parent
-                visible: tileBox.isSelected
+                opacity: tileBox.isSelected ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                 preferredRendererType: Shape.CurveRenderer
-                readonly property real o: 0.5
+                property real tickOff: tileBox.isSelected ? 0.5 : 3.5
+                Behavior on tickOff { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
+                readonly property real o: tickOff
                 readonly property real r: Math.max(0, Math.min(tileBox.radius, 30) - 0.5)
                 readonly property real len: 7
                 readonly property real w: width
@@ -942,9 +1074,11 @@ Item {
                     font.family: Tokens.ui
                     font.pixelSize: 13
                     font.bold: modelData.is_dir
+                    id: nameText_gridMouse
                     color: KappaTheme.ink
                     elide: Text.ElideRight
                     maximumLineCount: 1
+                    NameTip { text: modelData.name; shown: gridMouse.containsMouse && nameText_gridMouse.truncated }
                 }
 
                 // Metadados (Nó 913: 11px SpaceMono Nerd Font)
@@ -989,13 +1123,10 @@ Item {
                 }
             }
 
-            Behavior on color {
-                ColorAnimation { duration: 120; easing.type: Easing.OutExpo }
-            }
         }
 
         Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutExpo }
+            NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut }
         }
     }
 
@@ -1010,6 +1141,6 @@ Item {
         border.color: KappaTheme.sun
         opacity: paneDrop.containsDrag ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
     }
 }

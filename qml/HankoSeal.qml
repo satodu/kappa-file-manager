@@ -10,6 +10,8 @@ Item {
     property real size: 84
     property color ink: KappaTheme.sun
     property real inkOpacity: 0.85
+    readonly property real restRotation: -4
+    property bool entered: false
 
     width: size
     height: size
@@ -19,8 +21,11 @@ Item {
         return t + " · 力 · " + t + " · 力 · ";
     }
 
-    rotation: -4
-    opacity: seal.inkOpacity
+    rotation: entered ? seal.restRotation : -8
+    opacity: entered ? seal.inkOpacity : 0
+    Behavior on rotation { NumberAnimation { duration: Motion.ms(500); easing.type: Motion.easeEmph } }
+    Behavior on opacity { NumberAnimation { duration: Motion.ms(500); easing.type: Motion.easeEmph } }
+    Component.onCompleted: entered = true
 
     // Anéis estampados
     Rectangle {

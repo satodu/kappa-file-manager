@@ -78,6 +78,10 @@ Rectangle {
                     }
                 }
 
+                scale: chipMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
                 MouseArea {
                     id: chipMouse
                     anchors.fill: parent
@@ -88,9 +92,7 @@ Rectangle {
                     }
                 }
 
-                Behavior on color {
-                    ColorAnimation { duration: 120; easing.type: Easing.OutExpo }
-                }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
             }
         }
 
@@ -122,7 +124,12 @@ Rectangle {
                     color: root.searchScope === "folder" ? KappaTheme.ink : KappaTheme.inkDim
                 }
 
+                scale: scopeFolderMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 MouseArea {
+                    id: scopeFolderMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
@@ -149,7 +156,12 @@ Rectangle {
                     color: root.searchScope === "all" ? KappaTheme.ink : KappaTheme.inkDim
                 }
 
+                scale: scopeAllMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 MouseArea {
+                    id: scopeAllMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {

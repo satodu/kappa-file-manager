@@ -37,7 +37,7 @@ Item {
     signal dismissed()
     signal revealRequested()
 
-    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutExpo } }
+    Behavior on opacity { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
 
     function formatSize(bytes) {
         if (bytes < 1024) return Math.round(bytes) + " B";
@@ -79,6 +79,10 @@ Item {
         color: KappaTheme.paperLift
         border.width: 1
         border.color: root.failed ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.6) : KappaTheme.lineStrong
+        transform: Translate {
+            y: root.state !== "idle" ? 0 : 8
+            Behavior on y { NumberAnimation { duration: Motion.modal; easing.type: Motion.easeOut } }
+        }
 
         // Cantos técnicos em L
         Repeater {
@@ -210,7 +214,7 @@ Item {
                         width: 8
                         height: 10
                         color: index < Math.round(root.fraction * 35) ? root.accent : KappaTheme.lineSoft
-                        Behavior on color { ColorAnimation { duration: 90 } }
+                        Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                     }
                 }
             }

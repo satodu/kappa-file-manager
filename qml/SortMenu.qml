@@ -12,6 +12,8 @@ Item {
     property bool groupByType: false
     property real menuX: 0
     property real menuY: 0
+    property bool shown: false
+    property bool closing: false
 
     readonly property bool isPt: I18n.lang.startsWith("pt")
     readonly property int effectiveRadius: (typeof app !== "undefined" && app && app.systemRadius !== undefined) ? app.systemRadius : Tokens.radius
@@ -26,11 +28,32 @@ Item {
         var clampY = Math.min(posY, root.height - 256 - 16);
         root.menuX = Math.max(16, clampX);
         root.menuY = Math.max(16, clampY);
+        root.closing = false;
+        closeTimer.stop();
+        root.shown = false;
         root.visible = true;
+        enterTimer.restart();
     }
 
     function hide() {
-        root.visible = false;
+        if (!root.visible || root.closing) return;
+        root.closing = true;
+        root.shown = false;
+        closeTimer.restart();
+    }
+
+    Timer {
+        id: enterTimer
+        interval: Motion.ms(1)
+        repeat: false
+        onTriggered: root.shown = true
+    }
+
+    Timer {
+        id: closeTimer
+        interval: Motion.ms(90)
+        repeat: false
+        onTriggered: { root.visible = false; root.closing = false; }
     }
 
     // Camada invisível para fechar ao clicar fora
@@ -53,6 +76,9 @@ Item {
         shadowHorizontalOffset: 0
         shadowBlur: 0.8
         visible: root.visible
+        opacity: menuBox.opacity
+        scale: menuBox.scale
+        transformOrigin: menuBox.transformOrigin
         z: 1
     }
 
@@ -70,6 +96,14 @@ Item {
         border.width: 1
         border.color: KappaTheme.lineStrong
         z: 2
+        enabled: !root.closing
+        opacity: root.shown ? 1 : 0
+        scale: root.shown ? 1 : Motion.menuFromScale
+        transformOrigin: root.menuX > root.width / 2
+            ? (root.menuY > root.height / 2 ? Item.BottomRight : Item.TopRight)
+            : (root.menuY > root.height / 2 ? Item.BottomLeft : Item.TopLeft)
+        Behavior on opacity { NumberAnimation { duration: root.shown ? Motion.menu : Motion.ms(90); easing.type: Motion.easeOut } }
+        Behavior on scale { NumberAnimation { duration: root.shown ? Motion.menu : Motion.ms(90); easing.type: Motion.easeOut } }
 
         ColumnLayout {
             id: sortLayout
@@ -83,6 +117,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: nameMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -134,6 +169,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: typeMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -185,6 +221,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: dateMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -236,6 +273,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: sizeMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -294,6 +332,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: ascMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -353,6 +392,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: descMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent
@@ -419,6 +459,7 @@ Item {
                 Layout.preferredHeight: 32
                 radius: root.effectiveRadius
                 color: groupMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
                 RowLayout {
                     anchors.fill: parent

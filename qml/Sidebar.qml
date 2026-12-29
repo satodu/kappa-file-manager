@@ -83,7 +83,7 @@ Rectangle {
         opacity: root.canPin ? (pinDrop.containsDrag ? 1 : pinPulse) : 0
         visible: opacity > 0
         property real pinPulse: 0.35
-        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on opacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
         SequentialAnimation on pinPulse {
             running: root.canPin && !pinDrop.containsDrag
             loops: Animation.Infinite
@@ -177,8 +177,16 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     width: 2
                     color: KappaTheme.sun
-                    visible: root.currentPath === modelData.path
+                    opacity: root.currentPath === modelData.path ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                 }
+
+                scale: itemMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
+
 
                 RowLayout {
                     anchors.fill: parent
@@ -221,9 +229,9 @@ Rectangle {
                     z: 5
                     anchors.fill: parent
                     keys: ["text/uri-list"]
-                    enabled: root.canDropOn(modelData.path)
-                    onEntered: function(drag) { drag.accepted = true; }
-                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                    onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                    onExited: app.releaseDrag()
+                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                     Rectangle {
                         anchors.fill: parent
                         visible: placeDrop.containsDrag
@@ -265,8 +273,15 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     width: 2
                     color: KappaTheme.sun
-                    visible: root.currentPath === modelData.path
+                    opacity: root.currentPath === modelData.path ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                 }
+
+                scale: pinMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
 
                 RowLayout {
                     anchors.fill: parent
@@ -299,6 +314,8 @@ Rectangle {
                         font.family: Tokens.ui
                         font.pixelSize: 11
                         color: unpinMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkFaint
+                        scale: unpinMouse.pressed ? Motion.pressScale : 1
+                        Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                         MouseArea {
                             id: unpinMouse
                             anchors.fill: parent
@@ -316,9 +333,9 @@ Rectangle {
                     z: 5
                     anchors.fill: parent
                     keys: ["text/uri-list"]
-                    enabled: root.canDropOn(modelData.path)
-                    onEntered: function(drag) { drag.accepted = true; }
-                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                    onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                    onExited: app.releaseDrag()
+                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                     Rectangle {
                         anchors.fill: parent
                         visible: pinDropRow.containsDrag
@@ -413,8 +430,15 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     width: 2
                     color: KappaTheme.sun
-                    visible: root.currentPath === modelData.path
+                    opacity: root.currentPath === modelData.path ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                 }
+
+                scale: devMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
 
                 // Soltar arquivos do Kappa aqui: pergunta se copia ou move para esta pasta
                 DropArea {
@@ -422,9 +446,10 @@ Rectangle {
                     z: 5
                     anchors.fill: parent
                     keys: ["text/uri-list"]
-                    enabled: !modelData.is_network && modelData.is_mounted && root.canDropOn(modelData.path)
-                    onEntered: function(drag) { drag.accepted = true; }
-                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                    enabled: !modelData.is_network && modelData.is_mounted
+                    onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                    onExited: app.releaseDrag()
+                    onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                     Rectangle {
                         anchors.fill: parent
                         visible: devDrop.containsDrag
@@ -571,6 +596,9 @@ Rectangle {
                             color: ejectMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkFaint
                         }
 
+                        scale: ejectMouse.pressed ? Motion.pressScale : 1
+                        Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                        Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                         MouseArea {
                             id: ejectMouse
                             anchors.fill: parent
@@ -627,8 +655,16 @@ Rectangle {
                     anchors.bottom: parent.bottom
                     width: 2
                     color: KappaTheme.sun
-                    visible: mtpDelegate.isActive
+                    opacity: mtpDelegate.isActive ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                 }
+
+                scale: mtpMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
+
 
                 MouseArea {
                     id: mtpMouse
@@ -736,8 +772,16 @@ Rectangle {
                         anchors.bottom: parent.bottom
                         width: 2
                         color: KappaTheme.sun
-                        visible: cloudItem.active
+                        opacity: cloudItem.active ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
                     }
+
+                    scale: cloudMouse.pressed ? Motion.pressScale : 1
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
+
 
                     // Soltar arquivos do Kappa aqui: pergunta se copia ou move para esta pasta
                     DropArea {
@@ -745,9 +789,10 @@ Rectangle {
                         z: 5
                         anchors.fill: parent
                         keys: ["text/uri-list"]
-                        enabled: modelData.mounted === true && root.canDropOn(modelData.path)
-                        onEntered: function(drag) { drag.accepted = true; }
-                        onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); }
+                        enabled: modelData.mounted === true
+                        onEntered: function(drag) { app.adoptDrag(drag); drag.accepted = root.canDropOn(modelData.path); }
+                        onExited: app.releaseDrag()
+                        onDropped: function(drop) { drop.accept(Qt.CopyAction); root.dropOn(modelData.path); app.releaseDrag(); }
                         Rectangle {
                             anchors.fill: parent
                             visible: cloudDrop.containsDrag
@@ -808,6 +853,9 @@ Rectangle {
                                 font.pixelSize: 12
                                 color: cloudEjectMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkFaint
                             }
+                            scale: cloudEjectMouse.pressed ? Motion.pressScale : 1
+                            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                             MouseArea {
                                 id: cloudEjectMouse
                                 anchors.fill: parent
@@ -832,6 +880,9 @@ Rectangle {
                                 font.pixelSize: 11
                                 color: sshForgetMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkFaint
                             }
+                            scale: sshForgetMouse.pressed ? Motion.pressScale : 1
+                            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                             MouseArea {
                                 id: sshForgetMouse
                                 anchors.fill: parent
@@ -909,6 +960,9 @@ Rectangle {
                     font.pixelSize: 14
                     color: sshAddMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkDim
                 }
+                scale: sshAddMouse.pressed ? Motion.pressScale : 1
+                Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                 MouseArea {
                     id: sshAddMouse
                     anchors.fill: parent

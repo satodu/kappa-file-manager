@@ -67,6 +67,8 @@ Rectangle {
             color: searchInput.activeFocus ? KappaTheme.paperLift : KappaTheme.tint5
             border.width: 1
             border.color: searchInput.activeFocus ? KappaTheme.sun : KappaTheme.line
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
             RowLayout {
                 anchors.fill: parent
@@ -161,6 +163,11 @@ Rectangle {
                 font.bold: true
                 color: KappaTheme.sun
             }
+
+            scale: sortMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
             MouseArea {
                 id: sortMouse

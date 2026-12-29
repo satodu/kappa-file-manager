@@ -216,6 +216,11 @@ Rectangle {
                 color: KappaTheme.inkDim
             }
 
+            scale: backMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
             MouseArea {
                 id: backMouse
                 anchors.fill: parent
@@ -245,6 +250,11 @@ Rectangle {
                 font.pixelSize: 14
                 color: KappaTheme.inkDim
             }
+
+            scale: upMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
             MouseArea {
                 id: upMouse
@@ -312,6 +322,9 @@ Rectangle {
                                 font.pixelSize: 13
                                 color: KappaTheme.ink
                             }
+                            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                            scale: hiddenItemMouse.pressed ? Motion.pressScale : 1
                             MouseArea {
                                 id: hiddenItemMouse
                                 anchors.fill: parent
@@ -361,6 +374,11 @@ Rectangle {
                         font.pixelSize: 14
                         color: KappaTheme.inkDim
                     }
+                    scale: hiddenMouse.pressed ? Motion.pressScale : 1
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
                     MouseArea {
                         id: hiddenMouse
                         anchors.fill: parent
@@ -393,6 +411,9 @@ Rectangle {
                             font.bold: parent.isLast
                             color: crumbMouse.containsMouse ? KappaTheme.sun : KappaTheme.ink
 
+                            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                            scale: crumbMouse.pressed ? Motion.pressScale : 1
+                            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                             MouseArea {
                                 id: crumbMouse
                                 anchors.fill: parent
@@ -581,6 +602,7 @@ Rectangle {
                                     }
                                 }
 
+                                Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                                 MouseArea {
                                     id: sugMouse
                                     anchors.fill: parent
@@ -629,6 +651,11 @@ Rectangle {
                 }
             }
 
+            scale: sortBtnMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
             MouseArea {
                 id: sortBtnMouse
                 anchors.fill: parent
@@ -674,6 +701,11 @@ Rectangle {
                 }
             }
 
+            scale: groupBtnMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
             MouseArea {
                 id: groupBtnMouse
                 anchors.fill: parent
@@ -707,7 +739,10 @@ Rectangle {
                     font.bold: root.viewMode === "list"
                     color: root.viewMode === "list" ? KappaTheme.sun : KappaTheme.inkDim
                     horizontalAlignment: Text.AlignHCenter
+                    scale: listModeMouse.pressed ? Motion.pressScale : 1
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                     MouseArea {
+                        id: listModeMouse
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.viewModeRequested("list")
@@ -729,7 +764,10 @@ Rectangle {
                     font.bold: root.viewMode === "grid"
                     color: root.viewMode === "grid" ? KappaTheme.sun : KappaTheme.inkDim
                     horizontalAlignment: Text.AlignHCenter
+                    scale: gridModeMouse.pressed ? Motion.pressScale : 1
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
                     MouseArea {
+                        id: gridModeMouse
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.viewModeRequested("grid")
@@ -756,6 +794,11 @@ Rectangle {
                 font.pixelSize: 14
                 color: root.isSplit ? KappaTheme.paper : (splitMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkDim)
             }
+
+            scale: splitMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
             MouseArea {
                 id: splitMouse
@@ -785,6 +828,11 @@ Rectangle {
                 color: root.showDetails ? KappaTheme.paper : (detailsMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkDim)
             }
 
+            scale: detailsMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
             MouseArea {
                 id: detailsMouse
                 anchors.fill: parent
@@ -813,6 +861,11 @@ Rectangle {
                 color: closeSplitMouse.containsMouse ? KappaTheme.sun : KappaTheme.inkDim
             }
 
+            scale: closeSplitMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
             MouseArea {
                 id: closeSplitMouse
                 anchors.fill: parent
@@ -831,5 +884,6 @@ Rectangle {
         height: root.isCompact ? 2 : 1
         color: root.isCompact ? KappaTheme.sun : KappaTheme.line
         opacity: root.isCompact ? (root.isActivePane ? 1.0 : 0.35) : 1.0
+        Behavior on opacity { NumberAnimation { duration: Motion.focusLine; easing.type: Motion.easeOut } }
     }
 }

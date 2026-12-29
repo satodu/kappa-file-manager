@@ -16,6 +16,7 @@ Rectangle {
     readonly property int effectiveRadius: (typeof app !== "undefined" && app && app.systemRadius !== undefined) ? app.systemRadius : Tokens.radius
     signal searchRequested(string query)
     signal searchCleared()
+    signal brandClicked()
 
     function focusSearch() {
         searchInput.forceActiveFocus();
@@ -42,32 +43,52 @@ Rectangle {
         anchors.rightMargin: 24
         spacing: 12
 
-        // Marca Kappa + Meandro Pixel Art Real
-        RowLayout {
-            spacing: 8
+        // Marca Kappa + Meandro Pixel Art Real (clicar abre o painel inicial)
+        Rectangle {
+            implicitWidth: brandRow.implicitWidth + 16
+            implicitHeight: 36
+            radius: root.effectiveRadius
+            color: brandMouse.containsMouse ? KappaTheme.tint5 : "transparent"
+            scale: brandMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
-            // Meandro geométrico oficial do Figcraft
-            PixelGlyphs.PixelMeander {
-                glyphColor: KappaTheme.inkDim
+            RowLayout {
+                id: brandRow
+                anchors.centerIn: parent
+                spacing: 8
+
+                // Meandro geométrico oficial do Figcraft
+                PixelGlyphs.PixelMeander {
+                    glyphColor: KappaTheme.inkDim
+                }
+
+                Text {
+                    textFormat: Text.PlainText
+                    text: "Kappa"
+                    font.family: Tokens.display
+                    font.pixelSize: 20
+                    font.bold: true
+                    color: KappaTheme.ink
+                }
+
+                // Kana oficial: "ファイル"
+                Text {
+                    textFormat: Text.PlainText
+                    text: "ファイル"
+                    font.family: Tokens.jp
+                    font.pixelSize: 12
+                    color: KappaTheme.inkDim
+                    Layout.alignment: Qt.AlignVCenter
+                }
             }
 
-            Text {
-                textFormat: Text.PlainText
-                text: "Kappa"
-                font.family: Tokens.display
-                font.pixelSize: 20
-                font.bold: true
-                color: KappaTheme.ink
-            }
-
-            // Kana oficial: "ファイル"
-            Text {
-                textFormat: Text.PlainText
-                text: "ファイル"
-                font.family: Tokens.jp
-                font.pixelSize: 12
-                color: KappaTheme.inkDim
-                Layout.alignment: Qt.AlignVCenter
+            MouseArea {
+                id: brandMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.brandClicked()
             }
         }
 
@@ -119,6 +140,8 @@ Rectangle {
             color: searchInput.activeFocus ? KappaTheme.paperLift : KappaTheme.tint5
             border.width: 1
             border.color: searchInput.activeFocus ? KappaTheme.sun : KappaTheme.line
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+            Behavior on border.color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
 
             RowLayout {
                 anchors.fill: parent
@@ -209,7 +232,11 @@ Rectangle {
                         color: KappaTheme.inkFaint
                     }
 
+                    scale: ctrlFMouse.pressed ? Motion.pressScale : 1
+                    Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
                     MouseArea {
+                        id: ctrlFMouse
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.focusSearch()
