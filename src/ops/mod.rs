@@ -9,3 +9,8 @@ pub mod dashboard;
 pub mod mtp;
 pub mod mtp_xfer;
 pub mod ssh;
+pub mod trash_view;
+pub mod dirsize;
+pub mod preview;
+pub mod batch_rename;
+pub mod props;

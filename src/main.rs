@@ -256,6 +256,39 @@ async fn main() {
                 }
                 return;
             }
+            "--exists-json" => {
+                // --exists-json <path>...: {"ok":true,"existing":[...]} (só leitura; usado pelo Desfazer)
+                let existing: Vec<String> = args[2..].iter()
+                    .filter(|a| file_ops::require_absolute(a).is_ok() && std::fs::symlink_metadata(a).is_ok())
+                    .cloned().collect();
+                println!("{}", serde_json::json!({ "ok": true, "existing": existing }));
+                return;
+            }
+            "--trash-list-json" => {
+                println!("{}", ops::trash_view::list_json());
+                return;
+            }
+            "--trash-restore" => {
+                // --trash-restore <id>...: ids da listagem atual; conflito recusa sem sobrescrever
+                println!("{}", ops::trash_view::restore(&args[2..]));
+                return;
+            }
+            "--trash-restore-latest" => {
+                // --trash-restore-latest <caminho_original> <desde_timestamp>: usado pelo Desfazer
+                match (args.get(2), args.get(3).and_then(|s| s.parse::<i64>().ok())) {
+                    (Some(path), Some(since)) => println!("{}", ops::trash_view::restore_latest(path, since)),
+                    _ => println!("{}", serde_json::json!({ "ok": false, "error": "Argumentos inválidos" })),
+                }
+                return;
+            }
+            "--trash-purge" => {
+                println!("{}", ops::trash_view::purge(&args[2..]));
+                return;
+            }
+            "--trash-empty" => {
+                println!("{}", ops::trash_view::empty());
+                return;
+            }
             "--trash" => {
                 if let Some(target) = args.get(2) {
                     match FileOperations::move_to_trash(target) {
@@ -310,19 +343,107 @@ async fn main() {
                 return;
             }
             "--transfer" => {
-                // --transfer <copy|move> <dest_dir> <src>...
+                // --transfer <copy|move> <dest_dir> [--policy <json {"nome":"rename|skip|replace"}>] <src>...
                 if let (Some(mode), Some(dst)) = (args.get(2), args.get(3)) {
-                    let all_abs = std::iter::once(dst).chain(args.iter().skip(4)).all(|a| file_ops::require_absolute(a).is_ok());
+                    let (policy, first_src) = if args.get(4).map(String::as_str) == Some("--policy") {
+                        match args.get(5).map(|raw| ops::transfer::parse_policy_json(raw)) {
+                            Some(Ok(p)) => (p, 6),
+                            _ => {
+                                println!("{}", serde_json::json!({ "event": "error", "error": "Política de conflito inválida" }));
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        (std::collections::HashMap::new(), 4)
+                    };
+                    let all_abs = std::iter::once(dst).chain(args.iter().skip(first_src)).all(|a| file_ops::require_absolute(a).is_ok());
                     if !all_abs {
                         println!("{}", serde_json::json!({ "event": "error", "error": "Caminho precisa ser absoluto" }));
                         std::process::exit(1);
                     }
-                    let sources: Vec<std::path::PathBuf> = args.iter().skip(4).map(std::path::PathBuf::from).collect();
+                    let sources: Vec<std::path::PathBuf> = args.iter().skip(first_src).map(std::path::PathBuf::from).collect();
                     let mode = if mode == "move" { ops::transfer::TransferMode::Move } else { ops::transfer::TransferMode::Copy };
-                    if let Err(e) = ops::transfer::Transfer::run(mode, &sources, std::path::Path::new(dst)) {
+                    let policy_for = |name: &str| policy.get(name).copied().unwrap_or(ops::transfer::ConflictPolicy::Rename);
+                    if let Err(e) = ops::transfer::Transfer::run_with(mode, &sources, std::path::Path::new(dst), policy_for) {
                         println!("{}", serde_json::json!({ "event": "error", "error": e.to_string() }));
                         std::process::exit(1);
                     }
+                }
+                return;
+            }
+            "--conflicts-json" => {
+                // --conflicts-json <dest_dir> <src>...: nomes que já existem no destino (pré-check do colar)
+                let all_abs = args.len() > 3 && args.iter().skip(2).all(|a| file_ops::require_absolute(a).is_ok());
+                if !all_abs {
+                    println!("{}", serde_json::json!({ "ok": false, "error": "Caminho precisa ser absoluto" }));
+                    return;
+                }
+                let sources: Vec<std::path::PathBuf> = args.iter().skip(3).map(std::path::PathBuf::from).collect();
+                let list = ops::transfer::conflicts(&sources, std::path::Path::new(&args[2]));
+                println!("{}", serde_json::json!({ "ok": true, "conflicts": list }));
+                return;
+            }
+            "--preview-text" | "--preview-pdf" | "--props-json" | "--sha256" => {
+                // Um caminho; cada função valida (absoluto, sem seguir link, só arquivo regular quando preciso)
+                let v = match args.get(2) {
+                    None => serde_json::json!({ "ok": false, "error": "Caminho ausente" }),
+                    Some(p) => match args[1].as_str() {
+                        "--preview-text" => ops::preview::preview_text(p),
+                        "--preview-pdf" => ops::preview::preview_pdf(p),
+                        "--props-json" => ops::props::props(p),
+                        _ => ops::props::sha256(p),
+                    },
+                };
+                println!("{}", v);
+                return;
+            }
+            "--preview-clean" => {
+                println!("{}", ops::preview::preview_clean());
+                return;
+            }
+            "--chmod" => {
+                let v = match (args.get(2), args.get(3)) {
+                    (Some(p), Some(m)) => ops::props::chmod(p, m),
+                    _ => serde_json::json!({ "ok": false, "error": "Uso: --chmod <caminho> <octal>" }),
+                };
+                println!("{}", v);
+                return;
+            }
+            "--symlink" => {
+                let v = match (args.get(2), args.get(3), args.get(4)) {
+                    (Some(t), Some(d), Some(n)) => ops::props::create_symlink(t, d, n),
+                    _ => serde_json::json!({ "ok": false, "error": "Uso: --symlink <alvo> <pasta> <nome>" }),
+                };
+                println!("{}", v);
+                return;
+            }
+            "--batch-rename-plan" => {
+                let v = match args.get(2) {
+                    Some(spec) => ops::batch_rename::plan(spec, &args[3..]),
+                    None => serde_json::json!({ "ok": false, "error": "Especificação ausente" }),
+                };
+                println!("{}", v);
+                return;
+            }
+            "--batch-rename-apply" => {
+                let v = match args.get(2) {
+                    Some(pairs) => ops::batch_rename::apply(pairs),
+                    None => serde_json::json!({ "ok": false, "error": "Lista ausente" }),
+                };
+                println!("{}", v);
+                return;
+            }
+            "--dir-size-json" => {
+                // --dir-size-json <pasta>: soma sob demanda (sem seguir links, sem atravessar montagens, com teto)
+                match args.get(2).map(|p| file_ops::require_absolute(p)) {
+                    Some(Ok(_)) => {
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        let size = ops::dirsize::dir_size(std::path::Path::new(&args[2]), &cancel);
+                        let mut v = serde_json::to_value(&size).unwrap_or_default();
+                        v["ok"] = true.into();
+                        println!("{}", v);
+                    }
+                    _ => println!("{}", serde_json::json!({ "ok": false, "error": "Caminho precisa ser absoluto" })),
                 }
                 return;
             }

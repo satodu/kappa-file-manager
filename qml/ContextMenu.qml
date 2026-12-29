@@ -23,6 +23,10 @@ Item {
     property bool openWithCanRemember: false
     property string openWithKappaDefault: ""
     property bool openWithRemember: false
+    // Rótulo da última ação desfazível (vazio = item "Desfazer" escondido), vindo do App
+    property string undoLabel: ""
+    // Renomear em lote disponível (2+ selecionados, fora de nuvem/SSH/MTP), vindo do App
+    property bool batchRenameAvailable: false
 
     readonly property bool isPt: I18n.lang.startsWith("pt")
     readonly property bool isAudio: root.targetItem && root.targetItem.kind === "audio"
@@ -51,11 +55,14 @@ Item {
     signal reloadTriggered()
     signal selectAllTriggered()
     signal renameTriggered(var item)
+    signal batchRenameTriggered()
+    signal quickPreviewTriggered(var item)
     signal compressTriggered(var item, string format)
     signal extractTriggered(var item)
     signal trashTriggered(var item)
     signal sendKdeTriggered(var item, string devId)
     signal propertiesTriggered(var item)
+    signal undoTriggered()
 
     function show(item, posX, posY, devices) {
         root.targetItem = item;
@@ -64,7 +71,7 @@ Item {
         root.showOpenWithSubmenu = false;
         root.openWithApps = [];
         root.resetOpenWithDefaults();
-        var estHeight = root.isAudio ? 500 : (root.isFolderContext ? 305 : 520);
+        var estHeight = root.isAudio ? 532 : (root.isFolderContext ? (root.undoLabel !== "" ? 340 : 305) : 552 + ((root.batchRenameAvailable && !root.isAudio) ? 32 : 0));
         var clampX = Math.min(posX, root.width - root.menuWidth - 16);
         var clampY = Math.min(posY, root.height - estHeight - 16);
         root.menuX = Math.max(16, clampX);
@@ -227,6 +234,15 @@ Item {
                             color: KappaTheme.lineStrong
                         }
                     }
+                }
+
+                // Prévia rápida (Espaço) — primeiro item acionável do menu de áudio
+                ArchiveRow {
+                    visible: !root.isFolderContext
+                    glyph: "󰈉"
+                    label: root.isPt ? "Prévia rápida" : "Quick preview"
+                    hint: root.isPt ? "Espaço" : "Space"
+                    onActivated: root.quickPreviewTriggered(root.targetItem)
                 }
 
                 // 2. Tocar no Ryotunes (Nó 1386: destaque em ciano #80d4d9)
@@ -518,6 +534,15 @@ Item {
                     }
                 }
 
+                // 1b. Prévia rápida (Espaço) — abaixo de Abrir
+                ArchiveRow {
+                    visible: !root.isFolderContext
+                    glyph: "󰈉"
+                    label: root.isPt ? "Prévia rápida" : "Quick preview"
+                    hint: root.isPt ? "Espaço" : "Space"
+                    onActivated: root.quickPreviewTriggered(root.targetItem)
+                }
+
                 // 2. Abrir em nova aba (Nó 621: 238x32 - Ctrl+T)
                 Rectangle {
                     Layout.fillWidth: true
@@ -596,6 +621,66 @@ Item {
                         onEntered: root.toggleOpenWith(parent, true)
                         onClicked: root.toggleOpenWith(parent, !root.showOpenWithSubmenu)
                     }
+                }
+
+                // 0b. Desfazer (contexto de pasta; só com algo na pilha; Ctrl+Z)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    radius: root.effectiveRadius
+                    visible: root.isFolderContext && root.undoLabel !== ""
+                    color: undoFolderMouse.containsMouse ? KappaTheme.tint10 : "transparent"
+                    Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "󰕌"
+                            font.family: Tokens.mono
+                            font.pixelSize: 13
+                            color: KappaTheme.inkDim
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: (root.isPt ? "Desfazer " : "Undo ") + root.undoLabel
+                            elide: Text.ElideRight
+                            font.family: Tokens.ui
+                            font.pixelSize: 13
+                            color: KappaTheme.ink
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "Ctrl+Z"
+                            font.family: Tokens.mono
+                            font.pixelSize: 11
+                            color: KappaTheme.inkFaint
+                        }
+                    }
+
+                    MouseArea {
+                        id: undoFolderMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: { root.undoTriggered(); root.hide(); }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    Layout.topMargin: 4
+                    Layout.bottomMargin: 4
+                    visible: root.isFolderContext && root.undoLabel !== ""
+                    color: KappaTheme.line
                 }
 
                 // 3. Colar (Nó 639: 238x32 - Ctrl+V) - Destaque no topo em contexto de pasta
@@ -1245,6 +1330,15 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: { root.renameTriggered(root.targetItem); root.hide(); }
                 }
+            }
+
+            // Renomear em lote (logo abaixo de Renomear; só no menu normal, com 2+ selecionados)
+            ArchiveRow {
+                visible: !root.isFolderContext && !root.isAudio && root.batchRenameAvailable
+                glyph: "󰑕"
+                label: root.isPt ? "Renomear em lote…" : "Batch rename…"
+                hint: "F2"
+                onActivated: root.batchRenameTriggered()
             }
 
             // 9. Mover para a Lixeira (Nó 655 / Nó 1417 - Del)

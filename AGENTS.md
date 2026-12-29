@@ -222,6 +222,19 @@ kappa-file-manager/
 
 26. **Extração de `.7z`:** `extract_7z` em `archive.rs` reaproveita o `Extractor` (mesmas defesas do zip). Decoder puro-Rust `sevenz-rust2` (sem `7z` externo), memória limitada a 512 MiB, senha recusada. `.rar`/`.tar.xz`/`.zst` são só reconhecidos, não extraídos.
 
+27. **Lixeira, desfazer, conflito e tamanho de pasta (1.4):**
+   - `src/ops/trash_view.rs`: `--trash-list-json`, `--trash-restore <id...>`, `--trash-purge <id...>`, `--trash-empty`, `--trash-restore-latest <original> <desde>`. Ids só da listagem atual; restaurar nunca sobrescreve e só recria pasta pai dentro da home. QML: `TrashView.qml`, `viewMode` `"trash"` (em `dedicatedView`), item Lixeira em `PLACES_`.
+   - Desfazer: pilha só em memória em `App.qml` (até 50; renomear, mover, lixeira, colar, nova pasta). Desfazer cópia/pasta nova manda para a lixeira, nunca apaga de vez. `Ctrl+Z` = `StandardKey.Undo`. Exclusão permanente, nuvem, SSH e MTP não entram.
+   - Conflito: `--conflicts-json <destino> <origens...>` e `--transfer <modo> <destino> --policy '<json>' <origens...>` (`ConflictPolicy` em `transfer.rs`; nome ausente = rename). Replace só arquivo sobre arquivo e o existente vai para a lixeira antes; pasta nunca é substituída. QML: `ConflictModal.qml` (R/S/K/A/Esc).
+   - Tamanho de pasta: `--dir-size-json <pasta>` (`src/ops/dirsize.rs`): sem seguir links, sem atravessar montagem, teto 1.000.000 entradas / 15 s (`partial`). Botão "Calcular" no `DetailsPanel`.
+   - Qualquer ajuste exige teste no módulo e atualização do `SECURITY.md`.
+
+28. **Prévia rápida, renomear em lote e propriedades (1.4):**
+   - Prévia (`Espaço`): `src/ops/preview.rs` (`--preview-text`, até 64 KiB, `O_NOFOLLOW`, NUL = binário; `--preview-pdf` via `pdftoppm` em `$XDG_RUNTIME_DIR/kappa/preview` 0700/0600; `--preview-clean`) e `QuickPreview.qml` (imagem por `KappaSafe.previewUrl`, texto com linhas, PDF, áudio por QtMultimedia; setas navegam, Enter abre). `poppler` é `optdepends`.
+   - Lote: `src/ops/batch_rename.rs` (`--batch-rename-plan '<spec>' <caminhos...>` e `--batch-rename-apply '<pares>'`; modos replace/number/case/ext; tudo ou nada, duas fases com `RENAME_NOREPLACE` e rollback) e `BatchRenameModal.qml`. Desfazer empilha uma entrada `batch`.
+   - Propriedades: `src/ops/props.rs` (`--props-json`, `--chmod` só dono e 000-777, `--sha256` via `sha256sum --`, `--symlink` sem sobrescrever) e a seção `PERMISSÕES_` do `DetailsPanel`.
+   - Qualquer ajuste exige teste no módulo e atualização do `SECURITY.md`.
+
 ---
 
 ## 🛠️ 4. Comandos e Verificações de Qualidade

@@ -60,6 +60,8 @@ Rectangle {
     property string transferName: ""
     property string transferDest: ""
     property string transferDestDir: ""
+    property var transferSources: []
+    property bool transferIsLocalTransfer: false
     property int transferIndex: 0
     property int transferItems: 0
     property real transferDone: 0
@@ -115,7 +117,7 @@ Rectangle {
     readonly property bool anySearchFocused: (!!titlebar && titlebar.isSearchFocused)
         || (!!paneASearch && paneASearch.isSearchFocused)
         || (!!paneBSearch && paneBSearch.isSearchFocused)
-    readonly property bool shortcutsEnabled: !app.anySearchFocused && !app.showRenameModal && !app.showConnectModal && !app.showOpenWithModal && !app.showDropModal && !app.showDeleteModal && !app.showAppearance && !app.showConfirmModal && !app.anyPathEditing
+    readonly property bool shortcutsEnabled: !app.anySearchFocused && !app.showRenameModal && !app.showConnectModal && !app.showOpenWithModal && !app.showDropModal && !app.showDeleteModal && !app.showConflictModal && !app.showAppearance && !app.showConfirmModal && !app.showQuickPreview && !app.showBatchRenameModal && !app.anyPathEditing && app.viewMode !== "trash"
 
     // Exibição de Arquivos Ocultos (Ctrl+H)
     property bool showHidden: false
@@ -266,6 +268,27 @@ Rectangle {
         app.closeDropModal();
         if (paths.length > 0 && dest !== "") app.startTransfer(mode, paths, dest);
     }
+    // Prévia rápida (Espaço): modal próprio trata as teclas; shortcutsEnabled desliga enquanto aberta
+    property bool showQuickPreview: false
+    function openQuickPreview(item) {
+        if (!item || app.mtpActive || app.viewMode === "trash") return;
+        app.showQuickPreview = true;
+        quickPreview.open(item);
+    }
+    function closeQuickPreview() {
+        app.showQuickPreview = false;
+        if (quickPreview.visible) quickPreview.visible = false;
+        app.forceActiveFocus();
+    }
+    function previewStep(dir) {
+        var list = app.activeEntries();
+        if (!list || list.length === 0) return;
+        var idx = quickPreview.item ? app.indexOfPath(list, quickPreview.item.path) : -1;
+        var next = idx < 0 ? 0 : Math.max(0, Math.min(list.length - 1, idx + dir));
+        app.setSelection(app.focusedPane, [list[next].path], list[next]);
+        app.selectionAnchor = list[next].path;
+        quickPreview.item = list[next];
+    }
     property var pinnedPlaces: app.loadPins()
     FileView {
         id: pinsFile
@@ -364,6 +387,7 @@ Rectangle {
         if (app.showDetails) return app.isPt ? "02 // DETALHES" : "02 // DETAILS";
         if (app.viewMode === "dash") return app.isPt ? "00 // PAINEL" : "00 // DASHBOARD";
         if (app.viewMode === "kde") return "04 // KDE CONNECT";
+        if (app.viewMode === "trash") return app.isPt ? "08 // LIXEIRA" : "08 // TRASH";
         if (right ? app.rightIsSearching : app.isSearching) return app.isPt ? "08 // BUSCA" : "08 // SEARCH";
         if (app.focusedViewMode === "grid") return app.isPt ? "05 // GRADE" : "05 // GRID";
         return app.isPt ? "01 // ARQUIVOS" : "01 // FILES";
@@ -702,7 +726,7 @@ Rectangle {
     // Seleção (nomes na pasta atual) e área de transferência do celular: { device, storage, paths: [relativos], action }
     property var mtpSelected: []
     property var mtpClip: null
-    readonly property bool dedicatedView: viewMode === "kde" || viewMode === "mtp" || viewMode === "dash"
+    readonly property bool dedicatedView: viewMode === "kde" || viewMode === "mtp" || viewMode === "dash" || viewMode === "trash"
     // O painel em foco mostra o celular (tela cheia ou Painel A do split)
     readonly property bool mtpActive: viewMode === "mtp" && (!isSplit || activePane === "left")
 
@@ -1088,6 +1112,188 @@ Rectangle {
         app.statusNotice = message;
         noticeTimer.restart();
     }
+
+    // ── Lixeira navegável (viewMode "trash") ─────────────────────────────
+    function openTrash() {
+        app.viewMode = "trash";
+        app.clearSelection("left");
+        app.clearSelection("right");
+        app.selectedItem = null;
+        app.rightSelectedItem = null;
+        trashView.refreshTrash();
+        trashView.forceActiveFocus();
+    }
+    property string trashActKind: ""
+    Process {
+        id: trashActProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var parsed = JSON.parse(this.text);
+                    if (parsed.conflicts && parsed.conflicts.length > 0) {
+                        app.errorMessage = app.isPt
+                            ? "Já há um item no caminho original de " + parsed.conflicts.length + " item(ns): nada foi sobrescrito."
+                            : "An item already exists at the original path of " + parsed.conflicts.length + " item(s): nothing was overwritten.";
+                    } else if (!parsed.ok && parsed.error) {
+                        app.errorMessage = parsed.error;
+                    }
+                } catch (e) {}
+                app.trashActKind = "";
+                trashView.refreshTrash();
+            }
+        }
+    }
+    function trashRestore(ids) {
+        if (!ids || ids.length === 0 || trashActProc.running) return;
+        app.trashActKind = "restore";
+        trashActProc.command = [app.backendBin, "--trash-restore"].concat(ids);
+        trashActProc.running = true;
+    }
+    function trashPurge(ids) {
+        if (!ids || ids.length === 0 || trashActProc.running) return;
+        app.trashActKind = "purge";
+        trashActProc.command = [app.backendBin, "--trash-purge"].concat(ids);
+        trashActProc.running = true;
+    }
+    function trashEmpty() {
+        if (trashActProc.running) return;
+        app.trashActKind = "empty";
+        trashActProc.command = [app.backendBin, "--trash-empty"];
+        trashActProc.running = true;
+    }
+
+    // ── Desfazer (Ctrl+Z): pilha só em memória, nunca gravada em disco ────
+    // Entradas: {kind:"rename", oldPath, newPath, labelPt, labelEn}
+    //           {kind:"moveBack", pairs:[[origem, destinoFinal],...], ...}
+    //           {kind:"trashPaths", paths:[...], ...}        (desfaz cópia/pasta nova -> lixeira)
+    //           {kind:"restoreLatest", items:[{path,since}], ...} (desfaz mandar para a lixeira)
+    property var undoStack: []
+    property var undoSteps: []
+    property var undoCurrent: null
+    readonly property var undoTop: app.undoStack.length > 0 ? app.undoStack[app.undoStack.length - 1] : null
+
+    function pushUndo(entry) {
+        var stack = app.undoStack.slice();
+        stack.push(entry);
+        if (stack.length > 50) stack.shift();
+        app.undoStack = stack;
+    }
+    function undoText(entry) {
+        return app.isPt ? entry.labelPt : entry.labelEn;
+    }
+    function anyCloud(paths) {
+        for (var i = 0; i < paths.length; i++) if (app.isCloudPath(paths[i])) return true;
+        return false;
+    }
+    function refreshAfterUndo() {
+        if (app.viewMode === "trash") trashView.refreshTrash();
+        else app.refreshPanes();
+    }
+    function finishUndo(ok, message) {
+        var entry = app.undoCurrent;
+        app.undoCurrent = null;
+        app.undoSteps = [];
+        if (ok && entry) {
+            app.notify(app.isPt ? "Desfeito: " + entry.labelPt : "Undone: " + entry.labelEn);
+        } else if (message) {
+            app.errorMessage = message;
+            app.notify(message);
+        }
+        app.refreshAfterUndo();
+    }
+
+    Process {
+        id: undoProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var text = (this.text || "").trim();
+                var ok = false, err = "";
+                var lines = text.split("\n");
+                for (var i = 0; i < lines.length; i++) {
+                    if (!lines[i]) continue;
+                    try {
+                        var ev = JSON.parse(lines[i]);
+                        if (ev.event === "done" || ev.ok === true) ok = true;
+                        else if (ev.event === "error") err = ev.error || "";
+                        else if (ev.ok === false) err = ev.error || (app.isPt ? "A operação falhou." : "The operation failed.");
+                    } catch (e) {}
+                }
+                if (ok) app.runNextUndoStep();
+                else app.finishUndo(false, err || (app.isPt ? "Não deu para desfazer." : "Could not undo."));
+            }
+        }
+    }
+    function runNextUndoStep() {
+        if (app.undoSteps.length === 0) { app.finishUndo(true, ""); return; }
+        var step = app.undoSteps[0];
+        app.undoSteps = app.undoSteps.slice(1);
+        undoProc.command = [app.backendBin].concat(step);
+        undoProc.running = true;
+    }
+
+    Process {
+        id: undoExistsProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var occupied = [];
+                try {
+                    var parsed = JSON.parse(this.text);
+                    occupied = parsed.existing || [];
+                } catch (e) {}
+                if (occupied.length > 0 || !app.undoCurrent) {
+                    app.finishUndo(false, occupied.length > 0
+                        ? (app.isPt ? "Nome original ocupado: " + occupied[0] : "Original name is taken: " + occupied[0])
+                        : (app.isPt ? "Não deu para desfazer." : "Could not undo."));
+                    return;
+                }
+                // Ocupação conferida: devolve cada item para a pasta original dele
+                var steps = [];
+                var pairs = app.undoCurrent.pairs;
+                for (var i = 0; i < pairs.length; i++)
+                    steps.push(["--transfer", "move", app.parentOf(pairs[i][0]), pairs[i][1]]);
+                app.undoSteps = steps;
+                app.pendingSelectPaths = pairs.map(function(p) { return p[0]; });
+                app.runNextUndoStep();
+            }
+        }
+    }
+
+    function undoLast() {
+        if (app.undoCurrent || undoProc.running || undoExistsProc.running) return;
+        if (app.undoStack.length === 0) return;
+        var stack = app.undoStack.slice();
+        var entry = stack.pop();
+        app.undoStack = stack;
+        app.undoCurrent = entry;
+        if (entry.kind === "rename") {
+            var oldName = entry.oldPath.substring(entry.oldPath.lastIndexOf("/") + 1);
+            app.undoSteps = [["--rename", entry.newPath, oldName]];
+            app.pendingSelectPaths = [entry.oldPath];
+            app.runNextUndoStep();
+        } else if (entry.kind === "trashPaths") {
+            app.undoSteps = entry.paths.filter(function(p) { return !app.isCloudPath(p); })
+                                       .map(function(p) { return ["--trash", p]; });
+            if (app.undoSteps.length === 0) app.finishUndo(false, app.isPt ? "Não deu para desfazer." : "Could not undo.");
+            else app.runNextUndoStep();
+        } else if (entry.kind === "restoreLatest") {
+            app.undoSteps = entry.items.map(function(it) { return ["--trash-restore-latest", it.path, String(it.since)]; });
+            app.pendingSelectPaths = entry.items.map(function(it) { return it.path; });
+            app.runNextUndoStep();
+        } else if (entry.kind === "batch") {
+            var inverted = entry.pairs.map(function(p) {
+                return { from: p[1], to_name: p[0].substring(p[0].lastIndexOf("/") + 1) };
+            });
+            app.undoSteps = [["--batch-rename-apply", JSON.stringify(inverted)]];
+            app.pendingSelectPaths = entry.pairs.map(function(p) { return p[0]; });
+            app.runNextUndoStep();
+        } else if (entry.kind === "moveBack") {
+            var originals = entry.pairs.map(function(p) { return p[0]; });
+            undoExistsProc.command = [app.backendBin, "--exists-json"].concat(originals);
+            undoExistsProc.running = true;
+        } else {
+            app.finishUndo(false, app.isPt ? "Não deu para desfazer." : "Could not undo.");
+        }
+    }
     Process {
         id: cloudProc
         command: [app.backendBin, "--cloud-json"]
@@ -1278,6 +1484,32 @@ Rectangle {
         ejectProc.running = true;
     }
 
+    // Processo de renomear (o próprio): sucesso confirmado aqui alimenta a pilha de desfazer
+    property var renameUndoPending: null
+    Process {
+        id: renameProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var data = JSON.parse(this.text);
+                    if (data.ok) {
+                        if (app.renameUndoPending) app.pushUndo(app.renameUndoPending);
+                    } else if (data.error) {
+                        app.errorMessage = data.error;
+                    }
+                } catch (e) {}
+                app.renameUndoPending = null;
+            }
+        }
+        onExited: {
+            if (app.isSplit && app.activePane === "right") {
+                app.loadRightFolder(app.rightPath);
+            } else {
+                app.loadFolder(app.currentPath);
+            }
+        }
+    }
+
     // Processo de criação de pasta: ao terminar, a nova pasta já abre para renomear
     Process {
         id: newFolderProc
@@ -1286,6 +1518,12 @@ Rectangle {
                 try {
                     var data = JSON.parse(this.text);
                     if (data.ok && data.path) {
+                        if (!app.isCloudPath(data.path)) {
+                            var folderLabel = data.path.substring(data.path.lastIndexOf("/") + 1);
+                            app.pushUndo({ kind: "trashPaths", paths: [data.path],
+                                labelPt: "criar pasta \"" + folderLabel + "\"",
+                                labelEn: "create folder \"" + folderLabel + "\"" });
+                        }
                         app.pendingRenamePath = data.path;
                         if (app.isSplit && app.activePane === "right") {
                             app.loadRightFolder(app.rightPath);
@@ -1524,6 +1762,7 @@ Rectangle {
     }
 
     function refreshPanes() {
+        if (app.viewMode === "trash") { trashView.refreshTrash(); return; }
         // Com o celular aberto, loadFolder tiraria a tela do MTP: recarrega só o celular (e o painel local do split)
         if (app.viewMode === "mtp") {
             app.loadMtpLevel(true);
@@ -1534,8 +1773,51 @@ Rectangle {
         if (app.isSplit) app.loadRightFolder(app.rightPath);
     }
 
+    // Conflitos de nome: confere no backend antes de copiar/mover; o modal só abre se houver algum
+    property var pendingTransfer: null
+    property bool showConflictModal: false
+
     function startTransfer(mode, sources, destDir) {
+        if (conflictsProc.running || app.showConflictModal) {
+            app.notify(app.isPt ? "Espere a operação atual terminar." : "Wait for the current operation to finish.");
+            return;
+        }
+        app.pendingTransfer = { mode: mode, sources: sources.slice(), destDir: destDir };
+        conflictsProc.command = [app.backendBin, "--conflicts-json", destDir].concat(sources);
+        conflictsProc.running = true;
+    }
+
+    Process {
+        id: conflictsProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var pending = app.pendingTransfer;
+                app.pendingTransfer = null;
+                if (!pending) return;
+                var conflicts = [];
+                try {
+                    var parsed = JSON.parse(this.text);
+                    if (parsed.ok === true && Array.isArray(parsed.conflicts)) conflicts = parsed.conflicts;
+                } catch (e) {}
+                // Sem conflito (ou saída inválida): copia/move como antes
+                if (conflicts.length === 0) {
+                    app.runTransfer(pending.mode, pending.sources, pending.destDir, null);
+                    return;
+                }
+                app.pendingTransfer = pending;
+                app.showConflictModal = true;
+                conflictModal.open(conflicts);
+            }
+        }
+    }
+
+    function runTransfer(mode, sources, destDir, policy) {
         transferHideTimer.stop();
+        // Itens pulados não saem, então ficam fora do desfazer (alinha com "paths" do done)
+        app.transferSources = policy
+            ? sources.filter(function(s) { return policy[s.split("/").pop()] !== "skip"; })
+            : sources.slice();
+        app.transferIsLocalTransfer = true;
         app.transferMode = mode;
         app.transferDestDir = destDir;
         app.transferName = sources.length > 0 ? sources[0].split("/").pop() : "";
@@ -1547,7 +1829,9 @@ Rectangle {
         app.transferDest = "";
         app.transferCancelled = false;
         app.transferState = "running";
-        transferProc.command = [app.backendBin, "--transfer", mode, destDir].concat(sources);
+        var args = [app.backendBin, "--transfer", mode, destDir];
+        if (policy) args = args.concat(["--policy", JSON.stringify(policy)]);
+        transferProc.command = args.concat(sources);
         transferProc.running = true;
     }
 
@@ -1555,6 +1839,8 @@ Rectangle {
     function startArchiveOp(mode, args, name, items, destDir) {
         if (app.transferState === "running" || app.transferState === "paused") return;
         transferHideTimer.stop();
+        app.transferIsLocalTransfer = false;
+        app.transferSources = [];
         app.transferMode = mode;
         app.transferDestDir = destDir;
         app.transferName = name;
@@ -1606,6 +1892,12 @@ Rectangle {
             app.transferSeconds = ev.seconds || 0;
             app.transferDest = "";
             app.transferSkipped = ev.skipped || 0;
+            if (app.transferSkipped > 0) {
+                var skippedN = app.transferSkipped;
+                app.notify(app.isPt
+                    ? skippedN + (skippedN === 1 ? " item pulado" : " itens pulados")
+                    : skippedN + (skippedN === 1 ? " item skipped" : " items skipped"));
+            }
             app.pendingSelectPaths = ev.paths || [];
             if (app.mtpOpenPending) {
                 app.mtpOpenPending = false;
@@ -1621,6 +1913,29 @@ Rectangle {
                 app.clipboardPaths = [];
                 app.clipboardAction = "";
                 app.mtpClip = null;
+            }
+            // Desfazer: só transferência local concluída entra na pilha (nuvem/SSH/celular ficam fora)
+            if (app.transferIsLocalTransfer && ev.paths && ev.paths.length > 0) {
+                var created = ev.paths.slice();
+                var n = created.length;
+                if (app.transferMode === "copy" && !app.anyCloud(created)) {
+                    app.pushUndo({ kind: "trashPaths", paths: created,
+                        labelPt: "copiar " + n + (n === 1 ? " item" : " itens"),
+                        labelEn: "copy " + n + (n === 1 ? " item" : " items") });
+                } else if (app.transferMode === "move") {
+                    var pairs = [];
+                    var allPaths = [];
+                    for (var pi = 0; pi < app.transferSources.length && pi < created.length; pi++) {
+                        pairs.push([app.transferSources[pi], created[pi]]);
+                        allPaths.push(app.transferSources[pi]);
+                        allPaths.push(created[pi]);
+                    }
+                    if (pairs.length > 0 && !app.anyCloud(allPaths)) {
+                        app.pushUndo({ kind: "moveBack", pairs: pairs,
+                            labelPt: "mover " + pairs.length + (pairs.length === 1 ? " item" : " itens"),
+                            labelEn: "move " + pairs.length + (pairs.length === 1 ? " item" : " items") });
+                    }
+                }
             }
             transferHideTimer.restart();
         } else if (ev.event === "error") {
@@ -1724,6 +2039,115 @@ Rectangle {
         }
     }
 
+    // Renomear em lote (F2/menu com 2+ selecionados): nunca em nuvem/SSH/MTP nem lixeira/telas dedicadas
+    property bool showBatchRenameModal: false
+    property var batchRenamePaths: []
+    function selectionHasCloud() {
+        var items = app.selectedItems();
+        for (var i = 0; i < items.length; i++) if (app.isCloudPath(items[i].path)) return true;
+        return false;
+    }
+    readonly property bool batchRenameAvailable: !app.mtpActive && app.viewMode !== "trash" && app.viewMode !== "kde" && app.viewMode !== "dash"
+        && app.activeSelectedCount >= 2 && !app.selectionHasCloud()
+    function tryBatchRename(clicked) {
+        if (!app.batchRenameAvailable) return false;
+        var items = app.selectedItems();
+        if (items.length < 2) return false;
+        if (clicked && clicked.path) {
+            var inside = false;
+            for (var i = 0; i < items.length; i++) if (items[i].path === clicked.path) inside = true;
+            if (!inside) return false;
+        }
+        app.batchRenamePaths = items.map(function(it) { return it.path; });
+        app.showBatchRenameModal = true;
+        batchRenameModal.open();
+        return true;
+    }
+    function requestRename(item) {
+        if (app.tryBatchRename(item)) return;
+        app.startRename(item);
+    }
+    function cancelBatchRename() {
+        app.showBatchRenameModal = false;
+        app.forceActiveFocus();
+    }
+    function onBatchRenameApplied(renamed) {
+        app.showBatchRenameModal = false;
+        app.forceActiveFocus();
+        if (!renamed || renamed.length === 0) { app.refreshPanes(); return; }
+        var newPaths = renamed.map(function(r) { return r.to; });
+        app.pendingSelectPaths = newPaths.slice();
+        if (!app.anyCloud(newPaths)) {
+            app.pushUndo({
+                kind: "batch",
+                pairs: renamed.map(function(r) { return [r.from, r.to]; }),
+                labelPt: "renomear " + renamed.length + " itens",
+                labelEn: "rename " + renamed.length + " items"
+            });
+        }
+        app.refreshPanes();
+    }
+
+    // Criar atalho (symlink) na pasta do painel em foco, a partir do Painel de Detalhes
+    property string shortcutTarget: ""
+    property string shortcutDir: ""
+    property string shortcutBase: ""
+    property int shortcutAttempt: 0
+    function createShortcut(path) {
+        if (!path || app.mtpActive || app.viewMode === "trash" || app.viewMode === "kde" || app.viewMode === "dash") return;
+        app.shortcutTarget = path;
+        app.shortcutDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
+        app.shortcutBase = path.substring(path.lastIndexOf("/") + 1);
+        app.shortcutAttempt = 1;
+        app.runShortcutAttempt();
+    }
+    function shortcutNameFor(attempt) {
+        if (app.isPt) return attempt === 1 ? app.shortcutBase + " (atalho)" : app.shortcutBase + " (atalho " + attempt + ")";
+        return attempt === 1 ? app.shortcutBase + " (link)" : app.shortcutBase + " (link " + attempt + ")";
+    }
+    function runShortcutAttempt() {
+        if (shortcutProc.running) shortcutProc.running = false;
+        shortcutProc.command = [app.backendBin, "--symlink", app.shortcutTarget, app.shortcutDir, app.shortcutNameFor(app.shortcutAttempt)];
+        shortcutProc.running = true;
+    }
+    function finishShortcutOk(path) {
+        app.shortcutTarget = "";
+        app.shortcutAttempt = 0;
+        app.pendingSelectPaths = [path];
+        app.refreshPanes();
+    }
+    function finishShortcutErr(message) {
+        app.shortcutTarget = "";
+        app.shortcutAttempt = 0;
+        app.errorMessage = message;
+        app.notify(message);
+    }
+    Process {
+        id: shortcutProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var target = app.shortcutTarget;
+                try {
+                    var data = JSON.parse(this.text || "{}");
+                    if (data.ok && data.path) {
+                        app.finishShortcutOk(data.path);
+                        return;
+                    }
+                    var msg = data.error || (app.isPt ? "Não foi possível criar o atalho." : "Could not create the shortcut.");
+                    var exists = msg.toLowerCase().indexOf("exist") !== -1;
+                    if (exists && target !== "" && app.shortcutAttempt < 20) {
+                        app.shortcutAttempt++;
+                        app.runShortcutAttempt();
+                        return;
+                    }
+                    app.finishShortcutErr(msg);
+                } catch (e) {
+                    app.finishShortcutErr(app.isPt ? "Não foi possível criar o atalho." : "Could not create the shortcut.");
+                }
+            }
+        }
+    }
+
     function startRename(item) {
         if (item === null && app.mtpActive) { app.startMtpRename(); return; }
         app.renameIsMtp = false;
@@ -1756,9 +2180,16 @@ Rectangle {
             return;
         }
         var renamedDir = app.renameTargetItem.path.substring(0, app.renameTargetItem.path.lastIndexOf("/")) || "/";
-        app.pendingSelectPaths = [(renamedDir === "/" ? "" : renamedDir) + "/" + newName.trim()];
-        actionProc.command = [app.backendBin, "--rename", app.renameTargetItem.path, newName.trim()];
-        actionProc.running = true;
+        var newPath = (renamedDir === "/" ? "" : renamedDir) + "/" + newName.trim();
+        app.pendingSelectPaths = [newPath];
+        // Processo próprio do renomear: só entra na pilha de desfazer depois do sucesso
+        app.renameUndoPending = app.isCloudPath(newPath) ? null : {
+            kind: "rename", oldPath: app.renameTargetItem.path, newPath: newPath,
+            labelPt: "renomear \"" + app.renameTargetItem.name + "\"",
+            labelEn: "rename \"" + app.renameTargetItem.name + "\""
+        };
+        renameProc.command = [app.backendBin, "--rename", app.renameTargetItem.path, newName.trim()];
+        renameProc.running = true;
         app.showRenameModal = false;
         app.renameTargetItem = null;
         app.forceActiveFocus();
@@ -2092,6 +2523,24 @@ Rectangle {
             return;
         }
 
+        // Prévia rápida: o próprio modal trata Espaço, Esc, setas e Enter
+        if (app.showQuickPreview) {
+            if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space) {
+                app.closeQuickPreview();
+                event.accepted = true;
+            }
+            return;
+        }
+
+        // Renomear em lote: o próprio modal trata Esc e Enter
+        if (app.showBatchRenameModal) {
+            if (event.key === Qt.Key_Escape) {
+                app.cancelBatchRename();
+                event.accepted = true;
+            }
+            return;
+        }
+
         // Modal copiar/mover: o próprio modal trata C, M e Esc
         if (app.showDropModal) {
             if (event.key === Qt.Key_Escape) {
@@ -2266,11 +2715,11 @@ Rectangle {
         }
 
         // --- TECLAS FUNCIONAIS E DE NAVEGAÇÃO ---
-        // F2: Renomear
+        // F2: Renomear (2+ selecionados: renomear em lote)
         if (event.key === Qt.Key_F2) {
             if (app.mtpActive) { app.startMtpRename(); event.accepted = true; return; }
             var itemToRename = (app.isSplit && app.activePane === "right") ? app.rightSelectedItem : app.selectedItem;
-            app.startRename(itemToRename);
+            app.requestRename(itemToRename);
             event.accepted = true;
             return;
         }
@@ -2388,9 +2837,15 @@ Rectangle {
             return;
         }
 
-        // Tecla Espaço (Space): se busca estiver vazia, alterna o Painel de Detalhes (QuickLook preview)
+        // Tecla Espaço (Space): com item selecionado e busca vazia abre a prévia rápida;
+        // sem seleção mantém o comportamento atual (alternar o Painel de Detalhes)
         if (event.key === Qt.Key_Space && searchField.searchQuery.length === 0) {
-            app.showDetails = !app.showDetails;
+            var spaceItem = app.activeSelectedItem;
+            if (spaceItem && !app.mtpActive && app.viewMode !== "trash" && app.viewMode !== "kde" && app.viewMode !== "dash") {
+                app.openQuickPreview(spaceItem);
+            } else {
+                app.showDetails = !app.showDetails;
+            }
             event.accepted = true;
             return;
         }
@@ -2603,6 +3058,7 @@ Rectangle {
                     var data = JSON.parse(this.text);
                     if (data && !data.ok && data.error) {
                         app.errorMessage = data.error;
+                        app.deleteBatchFailed = true;
                     }
                 } catch (e) {}
             }
@@ -2610,14 +3066,23 @@ Rectangle {
         onExited: {
             if (app.deleteQueue.length > 0) {
                 app.runNextDelete();
-            } else if (app.isSplit && app.activePane === "right") {
-                app.loadRightFolder(app.rightPath);
             } else {
-                app.loadFolder(app.currentPath);
+                // Lote terminado sem falha: entra na pilha de desfazer (só mandar para a lixeira)
+                if (app.pendingTrashUndo && !app.deleteBatchFailed && !app.deleteQueuePermanent)
+                    app.pushUndo(app.pendingTrashUndo);
+                app.pendingTrashUndo = null;
+                app.deleteBatchFailed = false;
+                if (app.isSplit && app.activePane === "right") {
+                    app.loadRightFolder(app.rightPath);
+                } else {
+                    app.loadFolder(app.currentPath);
+                }
             }
         }
     }
 
+    property var pendingTrashUndo: null
+    property bool deleteBatchFailed: false
     property var deleteQueue: []
     property bool deleteQueuePermanent: false
 
@@ -2693,6 +3158,14 @@ Rectangle {
         }
         var paths = [];
         for (var i = 0; i < deleteModal.targets.length; i++) paths.push(deleteModal.targets[i].path);
+        // Desfazer da lixeira: guarda caminho + instante (antes da ação) para o --trash-restore-latest
+        app.deleteBatchFailed = false;
+        app.pendingTrashUndo = (!deleteModal.permanent && paths.length > 0) ? {
+            kind: "restoreLatest",
+            items: paths.map(function(p) { return { path: p, since: Math.floor(Date.now() / 1000) - 1 }; }),
+            labelPt: "mover para a lixeira " + paths.length + (paths.length === 1 ? " item" : " itens"),
+            labelEn: "trash " + paths.length + (paths.length === 1 ? " item" : " items")
+        } : null;
         app.deleteQueuePermanent = deleteModal.permanent;
         app.deleteQueue = paths;
         deleteModal.close();
@@ -2772,6 +3245,13 @@ Rectangle {
 
     Shortcut {
         context: Qt.WindowShortcut
+        enabled: app.shortcutsEnabled
+        sequences: [ StandardKey.Undo ]
+        onActivated: app.undoLast()
+    }
+
+    Shortcut {
+        context: Qt.WindowShortcut
         sequence: "Ctrl+F"
         onActivated: app.searchFieldFor(app.focusedPane).focusSearch()
     }
@@ -2788,7 +3268,7 @@ Rectangle {
     Shortcut {
         context: Qt.WindowShortcut
         sequences: [ "F5", "Ctrl+R" ]
-        onActivated: app.loadFolder(app.currentPath)
+        onActivated: app.refreshPanes()
     }
 
     Shortcut {
@@ -2797,7 +3277,7 @@ Rectangle {
         sequence: "F2"
         onActivated: {
             var target = (app.isSplit && app.activePane === "right") ? (app.rightSelectedItem || app.selectedItem) : app.selectedItem;
-            app.startRename(target);
+            app.requestRename(target);
         }
     }
 
@@ -2946,6 +3426,8 @@ Rectangle {
                 onSshForgetRequested: function(name) { app.sshForget(name); }
                 onSshConnectRequested: app.openConnect("", "")
                 pinnedList: app.pinnedPlaces
+                trashActive: app.viewMode === "trash"
+                onTrashClicked: app.openTrash()
                 canPin: app.draggingFolders.length > 0
                 onPinDropped: app.pinPlaces(app.draggingFolders)
                 onDropRequested: function(paths, destDir) { app.requestDrop(paths, destDir); }
@@ -3106,6 +3588,18 @@ Rectangle {
                             app.cloudClicked(ref);
                         }
                     }
+                }
+
+                // Lixeira navegável: restaurar/purgar/esvaziar pelo backend
+                TrashView {
+                    id: trashView
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: app.viewMode === "trash"
+                    onRestoreRequested: function(ids) { app.trashRestore(ids); }
+                    onPurgeRequested: function(ids) { app.trashPurge(ids); }
+                    onEmptyRequested: app.trashEmpty()
+                    onExitRequested: app.loadFolder(app.currentPath)
                 }
 
                 // Navegação de celular MTP (somente leitura)
@@ -3575,6 +4069,9 @@ Rectangle {
                 onCopyRequested: function(text, message) {
                     app.copyText(text, message);
                 }
+                onCreateShortcutRequested: function(path) {
+                    app.createShortcut(path);
+                }
                 onSetWallpaperRequested: function(wallPath) {
                     actionProc.command = ["swww", "img", wallPath];
                     actionProc.running = true;
@@ -3592,7 +4089,7 @@ Rectangle {
         // Barra de Status (Statusbar com "Tema: segue o wallpaper")
         Statusbar {
             Layout.fillWidth: true
-            totalItems: app.viewMode === "kde" ? 1 : app.activeEntries().length
+            totalItems: app.viewMode === "trash" ? trashView.itemCount : app.viewMode === "kde" ? 1 : app.activeEntries().length
             selectedItem: app.activeSelectedItem
             selectedCount: app.activeSelectedCount
             transferState: app.transferState
@@ -3624,6 +4121,15 @@ Rectangle {
         id: contextMenu
         z: 100
         anchors.fill: parent
+        undoLabel: app.undoTop ? app.undoText(app.undoTop) : ""
+        batchRenameAvailable: app.batchRenameAvailable
+        onUndoTriggered: app.undoLast()
+        onQuickPreviewTriggered: function(item) {
+            if (item) app.openQuickPreview(item);
+        }
+        onBatchRenameTriggered: function() {
+            app.tryBatchRename(null);
+        }
         onOpenTriggered: function(item) {
             if (item) app.openItem(item);
         }
@@ -3679,7 +4185,7 @@ Rectangle {
             app.requestDelete(item, false);
         }
         onRenameTriggered: function(item) {
-            app.startRename(item);
+            app.requestRename(item);
         }
         onCompressTriggered: function(item, format) {
             app.compressItems(item, format);
@@ -3790,6 +4296,32 @@ Rectangle {
         }
     }
 
+    // Prévia rápida (Espaço / menu): o próprio modal trata as teclas
+    QuickPreview {
+        id: quickPreview
+        z: 118
+        anchors.fill: parent
+        backendBin: app.backendBin
+        onClosed: app.showQuickPreview = false
+        onNext: app.previewStep(1)
+        onPrevious: app.previewStep(-1)
+        onOpenRequested: function(it) {
+            app.closeQuickPreview();
+            if (it) app.openItem(it);
+        }
+    }
+
+    // Renomear em lote (F2 / menu com 2+ selecionados)
+    BatchRenameModal {
+        id: batchRenameModal
+        z: 111
+        anchors.fill: parent
+        backendBin: app.backendBin
+        paths: app.batchRenamePaths
+        onApplied: function(renamed) { app.onBatchRenameApplied(renamed); }
+        onCanceled: app.cancelBatchRename()
+    }
+
     // Modal "Copiar ou mover?" ao soltar arquivos numa pasta
     DropModal {
         id: dropModal
@@ -3800,6 +4332,25 @@ Rectangle {
         destDir: app.dropDest
         onChosen: function(mode) { app.confirmDrop(mode); }
         onCancelled: app.closeDropModal()
+    }
+
+    // Modal de conflito de nome ao colar/mover (Pular, Manter os dois, Substituir)
+    ConflictModal {
+        id: conflictModal
+        z: 116
+        anchors.fill: parent
+        onResolved: function(policy) {
+            var pending = app.pendingTransfer;
+            app.pendingTransfer = null;
+            app.showConflictModal = false;
+            app.forceActiveFocus();
+            if (pending) app.runTransfer(pending.mode, pending.sources, pending.destDir, policy);
+        }
+        onCanceled: {
+            app.pendingTransfer = null;
+            app.showConflictModal = false;
+            app.forceActiveFocus();
+        }
     }
 
     // Modal "Abrir com > Outro aplicativo…"

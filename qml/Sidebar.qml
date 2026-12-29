@@ -30,6 +30,8 @@ Rectangle {
     signal dropRequested(var paths, string destDir)
     signal unpinRequested(string path)
     signal navigateRequested(string path)
+    signal trashClicked()
+    property bool trashActive: false
     signal kdeDeviceClicked(var device)
     signal mtpClicked(var device)
     signal deviceMountRequested(var device)
@@ -251,6 +253,62 @@ Rectangle {
                         root.navigateRequested(modelData.path);
                         if (typeof app !== "undefined" && app) app.forceActiveFocus();
                     }
+                }
+            }
+        }
+
+        // 2a. Lixeira (fim de LUGARES_): abre a visão dedicada da lixeira
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 36
+            radius: root.effectiveRadius
+            color: root.trashActive ? KappaTheme.tint10 : (trashMouse.containsMouse ? KappaTheme.tint5 : "transparent")
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 2
+                color: KappaTheme.sun
+                opacity: root.trashActive ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.select; easing.type: Motion.easeOut } }
+            }
+
+            scale: trashMouse.pressed ? Motion.pressScale : 1
+            Behavior on scale { NumberAnimation { duration: Motion.press; easing.type: Motion.easeOut } }
+            Behavior on color { ColorAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 12
+
+                Text {
+                    textFormat: Text.PlainText
+                    text: "󰩹"
+                    font.family: Tokens.mono
+                    font.pixelSize: 14
+                    color: root.trashActive ? KappaTheme.sun : KappaTheme.inkDim
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: root.isPt ? "Lixeira" : "Trash"
+                    font.family: Tokens.ui
+                    font.pixelSize: 13
+                    color: root.trashActive ? KappaTheme.ink : KappaTheme.inkDim
+                    elide: Text.ElideRight
+                }
+            }
+            MouseArea {
+                id: trashMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    root.trashClicked();
+                    if (typeof app !== "undefined" && app) app.forceActiveFocus();
                 }
             }
         }
