@@ -2,9 +2,9 @@
 //! Só arquivo regular, nunca seguindo symlink (`O_NOFOLLOW`) — espelha as defesas do resto do backend.
 
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::file_ops::require_absolute;
 
 const MAX_TEXT: usize = 64 * 1024;
+const MAX_PDF_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 const BINARY_SNIFF: usize = 8 * 1024;
 const PDF_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -19,19 +20,9 @@ fn err(msg: impl Into<String>) -> Value {
     json!({ "ok": false, "error": msg.into() })
 }
 
-/// `$XDG_RUNTIME_DIR/kappa/preview` (RAM, 0700); nunca um caminho vindo de fora
+/// `$XDG_RUNTIME_DIR/kappa/preview` (RAM, 0700); exige `XDG_RUNTIME_DIR`, nunca `~/.cache`.
 fn preview_dir() -> std::io::Result<PathBuf> {
-    let dir = super::cloud::runtime_dir()?.join("preview");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Pasta de prévia inválida"));
-        }
-        Ok(_) => {}
-        Err(_) => {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        }
-    }
-    Ok(dir)
+    super::thumbs::runtime_subdir("preview")
 }
 
 fn require_regular(path: &str) -> Result<PathBuf, Value> {
@@ -94,15 +85,12 @@ pub fn preview_pdf(path: &str) -> Value {
         Err(e) => return err(e.to_string()),
     };
     let stem = dir.join(random_stem());
-    let mut child = match Command::new("pdftoppm")
-        .args(["-png", "-r", "96", "-f", "1", "-l", "1", "-singlefile", "--"])
+    let mut cmd = Command::new("pdftoppm");
+    cmd.args(["-png", "-r", "96", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "1600", "--"])
         .arg(&p)
-        .arg(&stem)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+        .arg(&stem);
+    super::thumbs::apply_safe_child_env(&mut cmd);
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return json!({ "ok": false, "missing": "pdftoppm" });
@@ -129,8 +117,12 @@ pub fn preview_pdf(path: &str) -> Value {
     }
     let png = stem.with_extension("png");
     match std::fs::symlink_metadata(&png) {
-        Ok(m) if m.file_type().is_file() => {}
-        _ => return err("Não foi possível gerar a prévia do PDF"),
+        Ok(m) if m.file_type().is_file() && m.len() > 0 && m.len() <= MAX_PDF_IMAGE_BYTES => {}
+        Ok(_) => {
+            let _ = std::fs::remove_file(&png);
+            return err("Não foi possível gerar a prévia do PDF");
+        }
+        Err(_) => return err("Não foi possível gerar a prévia do PDF"),
     }
     // pdftoppm cria com o umask comum; a prévia mora numa pasta 0700, mas o arquivo em si fica 0600
     let _ = std::fs::set_permissions(&png, std::fs::Permissions::from_mode(0o600));

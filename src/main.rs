@@ -213,6 +213,40 @@ async fn main() {
                 }
                 return;
             }
+            "--portal-service" => {
+                // Serviço org.freedesktop.impl.portal.FileChooser (ativado pelo D-Bus; sai quando ocioso)
+                if let Err(e) = ops::portal::run_portal_service().await {
+                    eprintln!("Kappa: serviço do portal encerrado: {}", e);
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--picker-reply" => {
+                // --picker-reply <token> <caminho>... | --cancel: grava a resposta do seletor (token de 32 hex)
+                match args.get(2) {
+                    Some(token) => match ops::portal::picker_reply(token, args.get(3..).unwrap_or(&[])) {
+                        Ok(msg) => println!("{}", msg),
+                        Err(e) => println!("{}", serde_json::json!({ "ok": false, "error": e.to_string() })),
+                    },
+                    None => println!("{}", serde_json::json!({ "ok": false, "error": "Token ausente" })),
+                }
+                return;
+            }
+            "--portal-status-json" => {
+                println!("{}", ops::portal::portal_status());
+                return;
+            }
+            "--set-portal" | "--unset-portal" => {
+                let result = if args[1] == "--set-portal" { ops::portal::set_portal() } else { ops::portal::unset_portal() };
+                match result {
+                    Ok(msg) => println!("{}", msg),
+                    Err(e) => {
+                        eprintln!("Erro: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
             "--set-default" | "--unset-default" => {
                 let result = if args[1] == "--set-default" { ops::integration::set_default() } else { ops::integration::unset_default() };
                 match result {
@@ -395,6 +429,18 @@ async fn main() {
                     },
                 };
                 println!("{}", v);
+                return;
+            }
+            "--thumb" => {
+                let v = match args.get(2) {
+                    Some(p) => ops::thumbs::thumb(p),
+                    None => serde_json::json!({ "ok": false, "error": "Caminho ausente" }),
+                };
+                println!("{}", v);
+                return;
+            }
+            "--thumbs-clean" => {
+                println!("{}", ops::thumbs::thumbs_clean());
                 return;
             }
             "--preview-clean" => {

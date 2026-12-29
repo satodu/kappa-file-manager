@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
 import "Kappa/Ui/Singletons"
 
 // Diálogo de Aparência (Frames "Kappa / Aparência (tema)" e "(fixo)")
@@ -27,6 +29,46 @@ Item {
         { name: "Violeta", hex: "#8a6fd1" }
     ]
 
+    // Integração: Kappa como seletor de Abrir/Salvar dos outros apps (portal FileChooser)
+    property bool portalInstalled: false
+    property bool portalActive: false
+    function backendBin() {
+        return (typeof app !== "undefined" && app) ? app.backendBin : "kappa-file-manager";
+    }
+    function refreshPortal() { portalStatusProc.running = true; }
+    function applyPortalStatus(text) {
+        try {
+            var d = JSON.parse(text);
+            root.portalInstalled = d.installed === true;
+            root.portalActive = d.active === true;
+        } catch (e) {
+            root.portalInstalled = false;
+            root.portalActive = false;
+        }
+    }
+    Process {
+        id: portalStatusProc
+        command: [root.backendBin(), "--portal-status-json"]
+        stdout: StdioCollector {
+            onStreamFinished: root.applyPortalStatus(this.text)
+        }
+    }
+    Process {
+        id: portalSetProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var msg = root.isPt ? "Não foi possível alterar a integração." : "Could not change the integration.";
+                try {
+                    var d = JSON.parse(this.text);
+                    if (d.ok === true) msg = "";
+                    else if (typeof d.error === "string" && d.error !== "") msg = d.error;
+                } catch (e) {}
+                if (msg !== "" && typeof app !== "undefined" && app) app.notify(msg);
+                root.refreshPortal();
+            }
+        }
+    }
+
     signal closed()
 
     function draft() {
@@ -41,6 +83,7 @@ Item {
         root.visible = true;
         root.forceActiveFocus();
         root.requestPreview();
+        root.refreshPortal();
     }
 
     function close() {
@@ -365,6 +408,71 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: { KappaTheme.apply(root.draft()); root.close(); }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: KappaTheme.lineSoft }
+
+            // INTEGRAÇÃO: interruptor do portal FileChooser (desabilitado sem as flags do backend)
+            SectionTitle { title: root.isPt ? "INTEGRAÇÃO_" : "INTEGRATION_" }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: root.isPt ? "Usar o Kappa nas janelas Abrir/Salvar de outros apps" : "Use Kappa for Open/Save dialogs of other apps"
+                        font.family: Tokens.ui
+                        font.pixelSize: 13
+                        color: KappaTheme.ink
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !root.portalInstalled
+                        text: root.isPt ? "Instale pelo pacote do Kappa" : "Install it from the Kappa package"
+                        font.family: Tokens.ui
+                        font.pixelSize: 11
+                        color: KappaTheme.inkFaint
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: root.isPt ? "Pode ser desfeito a qualquer momento aqui." : "You can undo this here at any time."
+                        font.family: Tokens.ui
+                        font.pixelSize: 11
+                        color: KappaTheme.inkFaint
+                    }
+                }
+                Rectangle {
+                    id: portalSwitch
+                    implicitWidth: 40
+                    implicitHeight: 22
+                    radius: height / 2
+                    color: root.portalActive ? KappaTheme.sun : "transparent"
+                    border.width: 1
+                    border.color: KappaTheme.lineStrong
+                    opacity: root.portalInstalled ? 1 : 0.4
+                    Rectangle {
+                        width: 16
+                        height: 16
+                        radius: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: root.portalActive ? parent.width - width - 3 : 3
+                        color: KappaTheme.ink
+                        Behavior on x { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: root.portalInstalled && !portalSetProc.running
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            portalSetProc.command = [root.backendBin(), root.portalActive ? "--unset-portal" : "--set-portal"];
+                            portalSetProc.running = true;
+                        }
                     }
                 }
             }

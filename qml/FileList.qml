@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Shapes
+import Quickshell.Io
 import "Kappa/Ui/Singletons"
 
 Item {
@@ -31,6 +32,128 @@ Item {
     readonly property bool showTypeColumn: root.width >= 760
     readonly property bool isPt: I18n.lang.startsWith("pt")
     readonly property int effectiveRadius: (typeof app !== "undefined" && app && app.systemRadius !== undefined) ? app.systemRadius : Tokens.radius
+    property string backendBin: (typeof app !== "undefined" && app && app.backendBin) ? app.backendBin : ""
+
+    // Fila global de miniaturas (vídeo/PDF) só no modo grade: até 2 processos simultâneos
+    property var thumbCache: ({})
+    property int thumbCacheRev: 0
+    property var thumbQueue: []
+    property var thumbActive: ({})
+
+    function isThumbTarget(item) {
+        if (!item || item.is_dir || item.is_symlink === true || item.is_regular !== true) return false;
+        if (item.kind === "video") return true;
+        return KappaSafe.extOf(item.name || "") === "pdf";
+    }
+
+    function thumbKey(item) {
+        if (!item) return "";
+        return (item.path || "") + "|" + (item.modified_timestamp || 0);
+    }
+
+    function thumbUrlFor(item) {
+        var _rev = root.thumbCacheRev;
+        if (!item) return "";
+        var key = thumbKey(item);
+        return (root.thumbCache[key] !== undefined) ? root.thumbCache[key] : "";
+    }
+
+    function enqueueThumb(item) {
+        if (root.viewMode !== "grid" || !root.backendBin || !isThumbTarget(item)) return;
+        var key = thumbKey(item);
+        if (!key || root.thumbCache[key] !== undefined || root.thumbActive[key] === true) return;
+        for (var i = 0; i < root.thumbQueue.length; i++) {
+            if (root.thumbQueue[i].key === key) return;
+        }
+        root.thumbQueue.push({ key: key, path: item.path });
+        pumpThumbQueue();
+    }
+
+    function dequeueThumb(key) {
+        if (!key || root.thumbQueue.length === 0) return;
+        for (var i = root.thumbQueue.length - 1; i >= 0; i--) {
+            if (root.thumbQueue[i].key === key) {
+                root.thumbQueue.splice(i, 1);
+            }
+        }
+    }
+
+    function clearThumbQueue() {
+        root.thumbQueue = [];
+    }
+
+    function pumpThumbQueue() {
+        if (root.viewMode !== "grid" || !root.backendBin || root.thumbQueue.length === 0) return;
+        if (!thumbWorker0.running) {
+            var next0 = root.thumbQueue.shift();
+            if (next0) {
+                root.thumbActive[next0.key] = true;
+                thumbWorker0.targetKey = next0.key;
+                thumbWorker0.command = [root.backendBin, "--thumb", next0.path];
+                thumbWorker0.running = true;
+            }
+        }
+        if (root.thumbQueue.length > 0 && !thumbWorker1.running) {
+            var next1 = root.thumbQueue.shift();
+            if (next1) {
+                root.thumbActive[next1.key] = true;
+                thumbWorker1.targetKey = next1.key;
+                thumbWorker1.command = [root.backendBin, "--thumb", next1.path];
+                thumbWorker1.running = true;
+            }
+        }
+    }
+
+    function finishThumb(key, rawOut) {
+        delete root.thumbActive[key];
+        var url = "";
+        var txt = (rawOut || "").trim();
+        if (txt !== "") {
+            try {
+                var res = JSON.parse(txt);
+                if (res && res.ok === true && res.image) {
+                    url = KappaSafe.fileUrl(res.image);
+                }
+            } catch (e) {
+                url = "";
+            }
+        }
+        root.thumbCache[key] = url;
+        root.thumbCacheRev++;
+        pumpThumbQueue();
+    }
+
+    onViewModeChanged: {
+        if (viewMode !== "grid") clearThumbQueue();
+    }
+
+    Process {
+        id: thumbWorker0
+        property string targetKey: ""
+        stdout: StdioCollector {
+            id: thumbOut0
+            waitForEnd: true
+        }
+        onExited: function() {
+            var k = thumbWorker0.targetKey;
+            thumbWorker0.targetKey = "";
+            root.finishThumb(k, thumbOut0.text);
+        }
+    }
+
+    Process {
+        id: thumbWorker1
+        property string targetKey: ""
+        stdout: StdioCollector {
+            id: thumbOut1
+            waitForEnd: true
+        }
+        onExited: function() {
+            var k = thumbWorker1.targetKey;
+            thumbWorker1.targetKey = "";
+            root.finishThumb(k, thumbOut1.text);
+        }
+    }
 
     function formatFileType(item) {
         if (!item) return "—";
@@ -591,7 +714,7 @@ Item {
             Drag.supportedActions: Qt.CopyAction
             Drag.proposedAction: Qt.CopyAction
             Drag.mimeData: root.dragMime(modelData)
-            Drag.active: rowDrag.active
+            Drag.active: rowDrag.active && !(typeof app !== "undefined" && app && app.pickerMode)
             Drag.imageSource: root.ghostUrl
             Drag.hotSpot: Qt.point(24, 22)
             Drag.onDragStarted: root.beginDrag(modelData)
@@ -826,11 +949,24 @@ Item {
             readonly property bool _cascade: index < Motion.staggerMax
             property int _genSeen: -1
             property real _enter: 1
+            property string _thumbKey: ""
+            function syncThumbQueue() {
+                var nextKey = (root.viewMode === "grid" && root.isThumbTarget(modelData)) ? root.thumbKey(modelData) : "";
+                if (_thumbKey !== "" && _thumbKey !== nextKey) root.dequeueThumb(_thumbKey);
+                _thumbKey = nextKey;
+                if (nextKey !== "") root.enqueueThumb(modelData);
+            }
+            onModelDataChanged: syncThumbQueue()
+            Component.onDestruction: {
+                if (_thumbKey !== "") root.dequeueThumb(_thumbKey);
+            }
+
             Component.onCompleted: {
                 _genSeen = root.folderGen;
                 var _fresh = (Date.now() - root.folderChangedAt) <= (Motion.menu + Motion.staggerMax * Motion.stagger);
                 if (_cascade && (root.folderGen !== root.animatedGen || _fresh)) { _enter = 0; _enterTimer.restart(); }
                 else _enter = 1;
+                syncThumbQueue();
             }
             Timer {
                 id: _enterTimer
@@ -846,6 +982,9 @@ Item {
                         else tileBox._enter = 1;
                     }
                 }
+                function onViewModeChanged() {
+                    tileBox.syncThumbQueue();
+                }
             }
             Behavior on _enter { NumberAnimation { duration: Motion.menu; easing.type: Motion.easeOut } }
             transform: Translate { y: 6 * (1 - tileBox._enter) }
@@ -854,7 +993,7 @@ Item {
             Drag.supportedActions: Qt.CopyAction
             Drag.proposedAction: Qt.CopyAction
             Drag.mimeData: root.dragMime(modelData)
-            Drag.active: gridDrag.active
+            Drag.active: gridDrag.active && !(typeof app !== "undefined" && app && app.pickerMode)
             Drag.imageSource: root.ghostUrl
             Drag.hotSpot: Qt.point(24, 22)
             Drag.onDragStarted: root.beginDrag(modelData)
@@ -1063,6 +1202,44 @@ Item {
                         font.family: Tokens.mono
                         font.pixelSize: 38
                         color: KappaTheme.sun
+                    }
+
+                    // Miniatura assíncrona de vídeo e PDF (por cima do blueprint/ícone)
+                    Image {
+                        id: thumbImg
+                        anchors.fill: parent
+                        source: root.isThumbTarget(modelData) ? root.thumbUrlFor(modelData) : ""
+                        sourceSize: Qt.size(304, 200)
+                        cache: false
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        opacity: status === Image.Ready ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: Motion.hover; easing.type: Motion.easeOut } }
+                    }
+
+                    // Selo mono discreto no canto para miniatura de vídeo
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 6
+                        width: 20
+                        height: 18
+                        radius: Math.min(root.effectiveRadius, 4)
+                        color: KappaTheme.paper
+                        opacity: 0.88
+                        border.width: 1
+                        border.color: KappaTheme.lineStrong
+                        visible: !modelData.is_dir && modelData.kind === "video" && thumbImg.status === Image.Ready
+
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            text: "▶"
+                            font.family: Tokens.mono
+                            font.pixelSize: 9
+                            color: KappaTheme.sun
+                        }
                     }
                 }
 

@@ -7,7 +7,7 @@ export KAPPA_BACKEND="${KAPPA_BACKEND:-/usr/lib/kappa-file-manager/kappa-file-ma
 export QT_PLUGIN_PATH="/usr/lib/qt6/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
 
 case "$1" in
-  --set-default|--unset-default) exec "$KAPPA_BACKEND" "$1" ;;
+  --set-default|--unset-default|--set-portal|--unset-portal) exec "$KAPPA_BACKEND" "$1" ;;
   -*|"") ;;
   *)
     # The backend validates the target (local paths only) and answers with two lines: folder, item to select
@@ -20,6 +20,10 @@ case "$1" in
     shift
     ;;
 esac
+
+# Modo seletor do portal FileChooser: a resposta volta por --picker-reply com este token
+[ -n "${KAPPA_PICKER:-}" ] && export KAPPA_PICKER
+[ -n "${KAPPA_PICKER_TOKEN:-}" ] && export KAPPA_PICKER_TOKEN
 
 # Ryoku 2: o Tokens lê colors.json/shell.json via XHR de arquivo local
 export QML_XHR_ALLOW_FILE_READ=1

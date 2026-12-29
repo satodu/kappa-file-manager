@@ -16,6 +16,7 @@ Rectangle {
     readonly property int effectiveRadius: (typeof app !== "undefined" && app && app.systemRadius !== undefined) ? app.systemRadius : Tokens.radius
     signal searchRequested(string query)
     signal searchCleared()
+    property bool brandEnabled: true
     signal brandClicked()
 
     function focusSearch() {
@@ -88,6 +89,7 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                enabled: root.brandEnabled
                 onClicked: root.brandClicked()
             }
         }

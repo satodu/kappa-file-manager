@@ -184,7 +184,6 @@ kappa-file-manager/
 18. **Integração com o desktop / gerenciador padrão (0.1.6):**
    - `src/ops/integration.rs`: `--start-from <pasta|arquivo|file://…>` (duas linhas: pasta e item a selecionar; o launcher `packaging/kappa-file-manager` exporta `KAPPA_START` e `KAPPA_SELECT`), `--dbus-service` (`org.freedesktop.FileManager1`: `ShowFolders`, `ShowItems`, `ShowItemProperties`, via `zbus` com `tokio`+`service`; só abre janelas, no máximo 8 por chamada e 16 por minuto, sai após 60 s ocioso; `KAPPA_LAUNCHER` troca o launcher nos testes) e `--set-default` / `--unset-default` (só no perfil do usuário: `xdg-mime default … inode/directory` + `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service`; guarda o padrão anterior em `~/.config/kappa/previous-default`).
    - **Nunca** aceite URIs que não sejam `file://` local, nunca instale o `.service` em `/usr/share/dbus-1` (colide com Nautilus/Dolphin) e nunca sobrescreva um serviço que não tenha a linha-marca do Kappa. Qualquer ajuste exige teste em `integration.rs`.
-   - Isto NÃO é o portal `FileChooser` (janelas abrir/salvar de outros apps): esse é outro trabalho.
 
 19. **Uso dos discos na Sidebar (0.1.6):**
    - `--places-json` acrescenta `total_bytes` e `used_bytes` (via `core::places::disk_usage`, `statvfs`) aos dispositivos locais montados; rede/KDE Connect e discos desmontados ficam sem os campos.
@@ -234,6 +233,12 @@ kappa-file-manager/
    - Lote: `src/ops/batch_rename.rs` (`--batch-rename-plan '<spec>' <caminhos...>` e `--batch-rename-apply '<pares>'`; modos replace/number/case/ext; tudo ou nada, duas fases com `RENAME_NOREPLACE` e rollback) e `BatchRenameModal.qml`. Desfazer empilha uma entrada `batch`.
    - Propriedades: `src/ops/props.rs` (`--props-json`, `--chmod` só dono e 000-777, `--sha256` via `sha256sum --`, `--symlink` sem sobrescrever) e a seção `PERMISSÕES_` do `DetailsPanel`.
    - Qualquer ajuste exige teste no módulo e atualização do `SECURITY.md`.
+
+29. **Portal FileChooser e miniaturas (1.5):**
+   - `src/ops/portal.rs`: `--portal-service` (`org.freedesktop.impl.portal.desktop.kappa`, OpenFile/SaveFile, Request.Close), `--picker-reply <token> <caminhos...|--cancel>`, `--set-portal`/`--unset-portal` (só a linha FileChooser dos `*portals.conf` do usuário, backup em `previous-portal`) e `--portal-status-json`. O serviço abre a janela com `KAPPA_PICKER` (JSON) e `KAPPA_PICKER_TOKEN`; a resposta passa por arquivo `O_EXCL` em `$XDG_RUNTIME_DIR/kappa/picker` e é revalidada. Pacote instala `kappa.portal` e o `.service` com nome próprio.
+   - QML: modo seletor em `App.qml` (`app.pickerMode`, filtros só glob, sem ações destrutivas, sem menu, sem arrastar para fora), `PickerBar.qml`, interruptor em `AppearanceDialog.qml` (INTEGRAÇÃO_).
+   - Miniaturas: `src/ops/thumbs.rs` (`--thumb`, `--thumbs-clean`; ffmpeg/pdftoppm sem shell, ambiente limpo, 8 s, só em `$XDG_RUNTIME_DIR/kappa/thumbs`), fila de 2 no `FileList` só na grade. Prévias e miniaturas recusam symlink.
+   - Qualquer ajuste exige teste em `portal.rs`/`thumbs.rs` e atualização do `SECURITY.md`.
 
 ---
 

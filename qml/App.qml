@@ -147,6 +147,209 @@ Rectangle {
 
     readonly property bool isPt: I18n.lang.startsWith("pt")
 
+    // Modo seletor (portal FileChooser): o serviço abre o Kappa com KAPPA_PICKER (JSON) e KAPPA_PICKER_TOKEN
+    readonly property var picker: (function() {
+        try { return JSON.parse(Quickshell.env("KAPPA_PICKER") || "null"); } catch (e) { return null; }
+    })()
+    readonly property bool pickerMode: app.picker !== null && typeof app.picker === "object" && ["open", "save", "dir"].indexOf(app.picker.mode) !== -1
+    readonly property string pickerKind: app.pickerMode ? app.picker.mode : "open"
+    readonly property string pickerToken: Quickshell.env("KAPPA_PICKER_TOKEN") || ""
+    readonly property var pickerFilters: (app.pickerMode && Array.isArray(app.picker.filters)) ? app.picker.filters : []
+    property int pickerFilterIndex: (app.pickerMode && typeof app.picker.current_filter === "number") ? app.picker.current_filter : 0
+    readonly property string pickerCurrentName: (app.pickerMode && typeof app.picker.current_name === "string") ? app.picker.current_name : ""
+    readonly property string pickerAcceptText: {
+        var custom = (app.pickerMode && typeof app.picker.accept_label === "string") ? app.picker.accept_label : "";
+        if (custom !== "") return custom;
+        if (app.pickerKind === "save") return app.isPt ? "Salvar" : "Save";
+        if (app.pickerKind === "dir") return app.isPt ? "Escolher pasta" : "Choose folder";
+        return app.isPt ? "Abrir" : "Open";
+    }
+    property string pickerOverwritePath: ""
+
+    function pickerPlate() {
+        return (app.isPt ? "SELETOR // " : "PICKER // ") + (app.picker.title || "");
+    }
+    function pickerFolder() {
+        return (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
+    }
+    function pickerRawEntries() {
+        return (app.isSplit && app.activePane === "right") ? app.folderRightEntries : app.folderEntries;
+    }
+    // Nome de arquivo: sem "/", controle, "."/".." e até 255 bytes UTF-8 (o backend revalida)
+    function pickerNameOk(n) {
+        if (n === "" || n === "." || n === ".." || n.indexOf("/") !== -1 || /[\u0000-\u001f\u007f]/.test(n)) return false;
+        try { return unescape(encodeURIComponent(n)).length <= 255; } catch (e) { return false; }
+    }
+    function pickerJoin(dir, name) {
+        if (!app.pickerNameOk(name)) return "";
+        return (dir === "/" ? "" : dir) + "/" + name;
+    }
+    function pickerListingBusy() { return listProc.running || rightListProc.running; }
+    function pickerSetFilter(index) {
+        app.pickerFilterIndex = index;
+        app.filterAndDisplayEntries("left");
+        if (app.isSplit) app.filterAndDisplayEntries("right");
+    }
+    // Filtro do seletor: pastas sempre passam; no modo pasta, arquivos somem
+    function pickerMatches(item) {
+        if (!app.pickerMode) return true;
+        if (item.is_symlink) return false;
+        if (item.is_dir) return true;
+        if (app.pickerKind === "dir") return false;
+        var f = app.pickerFilters[app.pickerFilterIndex];
+        if (!f) return true;
+        var pats = Array.isArray(f.patterns) ? f.patterns : [];
+        var mimes = Array.isArray(f.mimes) ? f.mimes : [];
+        if (pats.length === 0 && mimes.length === 0) return true;
+        for (var i = 0; i < pats.length; i++) {
+            if (app.pickerPatternMatch(pats[i], item.name)) return true;
+        }
+        var mt = item.mime_type || "";
+        for (var j = 0; j < mimes.length; j++) {
+            var m = mimes[j];
+            if (typeof m !== "string" || m === "") continue;
+            if (m.slice(-2) === "/*") { if (mt.indexOf(m.slice(0, -1)) === 0) return true; }
+            else if (mt === m) return true;
+        }
+        return false;
+    }
+    // Filtros do portal são SEMPRE glob, nunca o prefixo re: do app que pediu.
+    // Sem * ou ?, o padrão é o nome exato (sem ramo de regex, então sem ReDoS).
+    function pickerGlob(pat) {
+        var stars = 0;
+        var src = "";
+        for (var i = 0; i < pat.length; i++) {
+            var c = pat[i];
+            if (c === "*") { if (src.slice(-2) !== ".*") { src += ".*"; stars++; } }
+            else if (c === "?") src += ".";
+            else src += c.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+        }
+        if (stars > 8) return null;
+        return new RegExp("^" + src + "$", "i");
+    }
+    function pickerPatternMatch(pat, name) {
+        if (typeof pat !== "string" || pat === "" || pat.length > 255) return false;
+        if (pat.indexOf("*") === -1 && pat.indexOf("?") === -1) return pat.toLowerCase() === (name || "").toLowerCase();
+        var re = app.pickerGlob(pat);
+        return re !== null && re.test(name || "");
+    }
+    function pickerSelectedItems() {
+        var sel = app.activePaths();
+        return app.activeEntries().filter(function(e) { return sel.indexOf(e.path) !== -1 && app.pickerMatches(e); });
+    }
+    function pickerCanAccept() {
+        if (!app.pickerMode || app.dedicatedView) return false;
+        if (app.pickerKind === "save") return true;
+        if (app.pickerKind === "dir") {
+            return app.picker.multiple === true || app.pickerSelectedItems().filter(function(e) { return e.is_dir; }).length <= 1;
+        }
+        var files = app.pickerSelectedItems().filter(function(e) { return !e.is_dir; });
+        return files.length >= 1 && (app.picker.multiple === true || files.length === 1);
+    }
+    function pickerHint() {
+        if (!app.pickerMode || app.pickerKind === "save") return "";
+        if (app.pickerKind === "dir") {
+            var dirs = app.pickerSelectedItems();
+            return dirs.length === 1 ? dirs[0].name : (app.isPt ? "Pasta atual: " : "Current folder: ") + ((app.isSplit && app.activePane === "right") ? app.rightFolderName : app.currentFolderName);
+        }
+        var n = app.pickerSelectedItems().filter(function(e) { return !e.is_dir; }).length;
+        return n === 0 ? (app.isPt ? "Nenhum arquivo selecionado" : "No file selected") : (n + (app.isPt ? " selecionado(s)" : " selected"));
+    }
+    function pickerAccept(name) {
+        if (!app.pickerMode || app.dedicatedView || pickerReplyProc.running || pickerProbeProc.running) return;        if (app.pickerListingBusy()) {
+            app.statusNotice = app.isPt ? "Aguarde a pasta terminar de carregar." : "Wait for the folder to finish loading.";
+            return;
+        }
+        var paths = [];
+        if (app.pickerKind === "open") {
+            if (!app.pickerCanAccept()) return;
+            paths = app.pickerSelectedItems().filter(function(e) { return !e.is_dir; }).map(function(e) { return e.path; });
+        } else if (app.pickerKind === "dir") {
+            var dirs = app.pickerSelectedItems().filter(function(e) { return e.is_dir; });
+            paths = dirs.length > 0 ? dirs.map(function(e) { return e.path; }) : [app.pickerFolder()];
+        } else {
+            var target = app.pickerJoin(app.pickerFolder(), name);
+            if (target === "") return;
+            var raw = app.pickerRawEntries();
+            for (var i = 0; i < raw.length; i++) {
+                if (raw[i].name === name && raw[i].is_dir) {
+                    app.statusNotice = app.isPt ? "Já existe uma pasta com este nome." : "A folder with this name already exists.";
+                    return;
+                }
+            }
+            // A decisão vem do disco (--props-json), não da listagem: ocultos, filtro ou pasta carregando não mudam o resultado
+            app.pickerProbeTarget = target;
+            pickerProbeProc.command = [app.backendBin, "--props-json", target];
+            pickerProbeProc.running = true;
+            return;
+        }
+        if (paths.length > 0) app.pickerReply(paths);
+    }
+    function pickerAskOverwrite(path, name) {
+        app.pickerOverwritePath = path;
+        confirmModal.kicker = app.isPt ? "SUBSTITUIR_" : "REPLACE_";
+        confirmModal.title = app.isPt ? "Substituir " + name + "?" : "Replace " + name + "?";
+        confirmModal.message = app.isPt ? "Já existe um arquivo com este nome nesta pasta. Substituir o arquivo existente?" : "A file with this name already exists in this folder. Replace the existing file?";
+        confirmModal.detail = path;
+        confirmModal.confirmLabel = app.isPt ? "Substituir" : "Replace";
+        app.showConfirmModal = true;
+        confirmModal.open();
+    }
+    function pickerConfirmOverwrite() {
+        var p = app.pickerOverwritePath;
+        app.pickerOverwritePath = "";
+        confirmModal.close();
+        app.showConfirmModal = false;
+        app.pickerReply([p]);
+    }
+    function pickerReply(paths) {
+        if (pickerReplyProc.running) return;
+        pickerReplyProc.command = [app.backendBin, "--picker-reply", app.pickerToken, "--filter", String(app.pickerFilterIndex)].concat(paths);
+        pickerReplyProc.running = true;
+    }
+    function pickerCancel() {
+        if (!app.pickerMode || pickerReplyProc.running) return;
+        pickerReplyProc.command = [app.backendBin, "--picker-reply", app.pickerToken, "--cancel"];
+        pickerReplyProc.running = true;
+    }
+    // Veredito do disco para salvar: existe e é arquivo -> confirmar; não existe (ENOENT) -> responder; outro caso -> recusar
+    property string pickerProbeTarget: ""
+    function pickerProbeDone(text) {
+        var target = app.pickerProbeTarget;
+        app.pickerProbeTarget = "";
+        var d = null;
+        try { d = JSON.parse(text); } catch (e) { d = null; }
+        if (!d || target === "") {
+            app.statusNotice = app.isPt ? "Não foi possível verificar o destino." : "Could not check the destination.";
+            return;
+        }
+        if (d.ok === true) {
+            if (d.is_symlink) {
+                app.statusNotice = app.isPt ? "Não substituo um link." : "I won't replace a link.";
+                return;
+            }
+            app.pickerAskOverwrite(target, target.slice(target.lastIndexOf("/") + 1));
+            return;
+        }
+        if (typeof d.error === "string" && d.error.indexOf("No such file") !== -1) {
+            app.pickerReply([target]);
+            return;
+        }
+        app.statusNotice = app.isPt ? "Não foi possível verificar o destino." : "Could not check the destination.";
+    }
+    Process {
+        id: pickerProbeProc
+        stdout: StdioCollector {
+            onStreamFinished: app.pickerProbeDone(this.text)
+        }
+    }
+
+    // Resposta enviada: a janela fecha sozinha (o serviço lê o arquivo do token)
+    Process {
+        id: pickerReplyProc
+        onExited: Qt.quit()
+    }
+
     FileView {
         id: shellConfigView
         path: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/ryoku/shell.json"
@@ -785,6 +988,7 @@ Rectangle {
     }
 
     function mtpClicked(dev) {
+        if (app.pickerMode) return;
         app.mtpDevice = dev.id;
         app.mtpDeviceVid = dev.vendor_id || "";
         app.mtpDevicePid = dev.product_id || "";
@@ -995,6 +1199,7 @@ Rectangle {
 
     // Pasta: entra. Arquivo: baixa para o cache temporário (com o cartão de progresso) e abre com o app padrão.
     function mtpOpenItem(item) {
+        if (app.pickerMode) return;
         if (item.storage || item.is_folder) { app.mtpEnter(item); return; }
         if (app.mtpBusy() || app.mtpStack.length === 0) return;
         var cache = Quickshell.env("XDG_RUNTIME_DIR");
@@ -1078,6 +1283,7 @@ Rectangle {
     // Painel inicial (viewMode "dash"): clique na marca da Titlebar ou Ctrl+Home.
     // Abrir pasta a partir dele volta ao modo lista normal (loadFolder já faz isso).
     function openDashboard() {
+        if (app.pickerMode) return;
         if (app.isSplit) app.toggleSplit();
         app.viewMode = "dash";
         app.forceActiveFocus();
@@ -1115,6 +1321,7 @@ Rectangle {
 
     // ── Lixeira navegável (viewMode "trash") ─────────────────────────────
     function openTrash() {
+        if (app.pickerMode) return;
         app.viewMode = "trash";
         app.clearSelection("left");
         app.clearSelection("right");
@@ -1706,6 +1913,7 @@ Rectangle {
     }
 
     function cutItem(item) {
+        if (app.pickerMode) return;
         if (item === null && app.mtpActive) { app.mtpCopy(true); return; }
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
@@ -1722,6 +1930,7 @@ Rectangle {
     }
 
     function pasteItem() {
+        if (app.pickerMode) return;
         if (app.mtpActive) { app.mtpPaste(); return; }
         var targetDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
         if (app.mtpClip) {
@@ -1778,6 +1987,7 @@ Rectangle {
     property bool showConflictModal: false
 
     function startTransfer(mode, sources, destDir) {
+        if (app.pickerMode) return;
         if (conflictsProc.running || app.showConflictModal) {
             app.notify(app.isPt ? "Espere a operação atual terminar." : "Wait for the current operation to finish.");
             return;
@@ -1858,6 +2068,7 @@ Rectangle {
     }
 
     function compressItems(item, format) {
+        if (app.pickerMode) return;
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
         var destDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
@@ -1867,6 +2078,7 @@ Rectangle {
     }
 
     function extractItem(item) {
+        if (app.pickerMode) return;
         if (!item || !item.path) return;
         var destDir = (app.isSplit && app.activePane === "right") ? app.rightPath : app.currentPath;
         app.startArchiveOp("extract", ["--extract", item.path, destDir], item.name, 1, destDir);
@@ -2064,6 +2276,7 @@ Rectangle {
         return true;
     }
     function requestRename(item) {
+        if (app.pickerMode) return;
         if (app.tryBatchRename(item)) return;
         app.startRename(item);
     }
@@ -2380,6 +2593,7 @@ Rectangle {
             }
 
             if (!matchQuery) continue;
+            if (!app.pickerMatches(item)) continue;
 
             counts.all++;
 
@@ -2789,6 +3003,11 @@ Rectangle {
                 event.accepted = true;
                 return;
             }
+            if (app.pickerMode) {
+                app.pickerCancel();
+                event.accepted = true;
+                return;
+            }
         }
 
         // Celular: Enter abre, setas e Home/End navegam pela lista mostrada
@@ -2807,6 +3026,12 @@ Rectangle {
         // Return / Enter: Abrir item selecionado
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             var sel = (app.isSplit && app.activePane === "right") ? app.rightSelectedItem : app.selectedItem;
+            if (app.pickerMode && sel && !sel.is_dir) {
+                // No seletor, Enter num arquivo confirma a seleção (nunca abre o arquivo)
+                if (app.pickerKind === "open") pickerBar.submit();
+                event.accepted = true;
+                return;
+            }
             if (sel) {
                 app.openItem(sel);
                 event.accepted = true;
@@ -2994,6 +3219,7 @@ Rectangle {
     }
 
     function cancelOpen() {
+        app.pickerOverwritePath = "";
         confirmModal.close();
         app.showConfirmModal = false;
         app.pendingOpenPath = "";
@@ -3007,6 +3233,8 @@ Rectangle {
             } else {
                 loadFolder(item.path);
             }
+        } else if (app.pickerMode) {
+            if (app.pickerKind === "open" && !app.dedicatedView && app.pickerMatches(item)) app.pickerReply([item.path]);
         } else {
             app.pendingOpenPath = item.path;
             openProc.command = [app.backendBin, "--open", item.path];
@@ -3134,6 +3362,7 @@ Rectangle {
     }
 
     function requestDelete(item, permanent) {
+        if (app.pickerMode) return;
         app.deleteIsMtp = false;
         var targets = app.targetsFor(item);
         if (targets.length === 0) return;
@@ -3186,6 +3415,13 @@ Rectangle {
         context: Qt.WindowShortcut
         sequence: "Ctrl+T"
         onActivated: app.openNewTab(app.currentPath)
+    }
+
+    Shortcut {
+        context: Qt.WindowShortcut
+        enabled: app.pickerMode
+        sequences: [ "Ctrl+Return", "Ctrl+Enter" ]
+        onActivated: pickerBar.submit()
     }
 
     Shortcut {
@@ -3336,7 +3572,8 @@ Rectangle {
             id: titlebar
             Layout.fillWidth: true
             currentFolder: (app.isSplit && app.activePane === "right") ? app.rightFolderName : app.currentFolderName
-            activePlate: app.activePlateName
+            activePlate: app.pickerMode ? app.pickerPlate() : app.activePlateName
+            brandEnabled: !app.pickerMode
             showSearch: !app.isSplit
             onSearchRequested: function(query) {
                 app.searchFiles("left", query);
@@ -3443,6 +3680,7 @@ Rectangle {
                     }
                 }
                 onKdeDeviceClicked: function(dev) {
+                    if (app.pickerMode) return;
                     app.activeKdeDevice = dev;
                     app.viewMode = "kde";
                 }
@@ -3666,7 +3904,7 @@ Rectangle {
                         app.openItem(item);
                     }
                     onContextMenuRequested: function(item, x, y) {
-                        contextMenu.show(item, x, y, app.devicesList);
+                        if (!app.pickerMode) contextMenu.show(item, x, y, app.devicesList);
                     }
                 }
 
@@ -3837,7 +4075,7 @@ Rectangle {
                                 }
                                 onContextMenuRequested: function(item, x, y) {
                                     app.activePane = "left";
-                                    contextMenu.show(item, x, y, app.devicesList);
+                                    if (!app.pickerMode) contextMenu.show(item, x, y, app.devicesList);
                                 }
                             }
                         }
@@ -4034,7 +4272,7 @@ Rectangle {
                                 }
                                 onContextMenuRequested: function(item, x, y) {
                                     app.activePane = "right";
-                                    contextMenu.show(item, x, y, app.devicesList);
+                                    if (!app.pickerMode) contextMenu.show(item, x, y, app.devicesList);
                                 }
                             }
                         }
@@ -4084,6 +4322,25 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        // Barra do seletor (portal FileChooser): só aparece com KAPPA_PICKER
+        PickerBar {
+            id: pickerBar
+            Layout.fillWidth: true
+            Layout.preferredHeight: 56
+            visible: app.pickerMode
+            z: 5
+            mode: app.pickerKind
+            acceptLabel: app.pickerAcceptText
+            currentName: app.pickerCurrentName
+            filters: app.pickerFilters
+            filterIndex: app.pickerFilterIndex
+            canAccept: app.pickerCanAccept()
+            hint: app.pickerHint()
+            onAccepted: function(name) { app.pickerAccept(name); }
+            onCancelRequested: app.pickerCancel()
+            onFilterChosen: function(index) { app.pickerSetFilter(index); }
         }
 
         // Barra de Status (Statusbar com "Tema: segue o wallpaper")
@@ -4194,7 +4451,7 @@ Rectangle {
             app.extractItem(item);
         }
         onSendKdeTriggered: function(item, devId) {
-            if (item && item.path) {
+            if (item && item.path && !app.pickerMode) {
                 actionProc.command = [app.backendBin, "--kde-share", devId, item.path];
                 actionProc.running = true;
             }
@@ -4252,7 +4509,7 @@ Rectangle {
         id: confirmModal
         z: 125
         anchors.fill: parent
-        onConfirmed: app.confirmOpen()
+        onConfirmed: app.pickerOverwritePath !== "" ? app.pickerConfirmOverwrite() : app.confirmOpen()
         onCancelled: app.cancelOpen()
     }
 

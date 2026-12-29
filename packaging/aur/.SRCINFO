@@ -22,12 +22,14 @@ pkgbase = kappa-file-manager
 	optdepends = kdeconnect: phone pairing, ping, ring and sharing
 	optdepends = kio-fuse: browse phone folders as local files
 	optdepends = sshfs: browse SSH (SFTP) servers as local folders
-	optdepends = poppler: PDF page in the quick preview
+	optdepends = poppler: PDF page in the quick preview and PDF thumbnails
 	optdepends = qt6-multimedia: play audio in the quick preview
 	optdepends = rclone: browse Google Drive and OneDrive remotes (mount)
 	optdepends = matugen: Kappa-only color schemes (Appearance)
 	optdepends = swww: set an image as wallpaper from the details panel
 	optdepends = ghostty: default terminal for "Open terminal here" (any terminal in $TERMINAL also works)
+	optdepends = xdg-desktop-portal: use Kappa as the file chooser for other apps (opt-in via --set-portal)
+	optdepends = ffmpeg: video thumbnails in the grid
 	source = kappa-file-manager-1.4.0.tar.gz::https://github.com/satodu/kappa-file-manager/archive/refs/tags/v1.4.0.tar.gz
 	sha256sums = 37ab872b3bbdae6e9af6e5c76f61b58b906c0c7bd24db397b98ff6ee2cdcd488
 
